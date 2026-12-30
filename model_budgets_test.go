@@ -62,6 +62,31 @@ func budgetStreamStep() testkit.AdapterStep {
 		{Type: "finish", Chat: &contract.ChatDelta{FinishReason: "stop"}, Terminal: true, Usage: &contract.Usage{InputTokens: 1, OutputTokens: 1, TotalTokens: 2}},
 	}}
 }
+func TestFinalizationTimeoutAcceptsPositiveDurations(t *testing.T) {
+	for _, timeout := range []time.Duration{0, time.Nanosecond, time.Microsecond, time.Millisecond} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			engine := streamEngine(t, testDocument(), testkit.NewFaultAdapter(streamCapabilities()), testkit.NewMeteringRecorder(), llmgateway.Options{FinalizationTimeout: timeout})
+			t.Cleanup(func() {
+				if err := engine.Drain(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			snapshot, err := engine.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			model, ok := snapshot.ModelByName("model")
+			want := timeout
+			if want == 0 {
+				want = 5 * time.Second
+			}
+			if !ok || model.Invocation.FinalizationTimeout != want {
+				t.Fatalf("captured finalization timeout=%v, want %v", model.Invocation.FinalizationTimeout, want)
+			}
+		})
+	}
+}
+
 func TestModelFinalizationBudgetsAcrossEntryPointsAndFallback(t *testing.T) {
 	for _, entry := range []string{"invoke", "stream-complete", "stream-cancel"} {
 		t.Run(entry, func(t *testing.T) {
@@ -195,7 +220,7 @@ func TestModelBudgetInvalidReloadAndRepair(t *testing.T) {
 	doc := testDocument()
 	fixture := newPolicyFixture(doc, testkit.NewFaultAdapter(streamCapabilities()))
 	engine := fixture.node(t)
-	for _, policy := range []catalog.InvocationPolicy{{StreamKeepalive: -1}, {StreamKeepalive: time.Nanosecond}, {FinalizationTimeout: -1}, {FinalizationTimeout: time.Nanosecond}} {
+	for _, policy := range []catalog.InvocationPolicy{{StreamKeepalive: -1}, {StreamKeepalive: time.Nanosecond}, {FinalizationTimeout: -1}} {
 		doc.Revision = 2
 		doc.Models[0].Invocation = policy
 		fixture.source.Set(doc)

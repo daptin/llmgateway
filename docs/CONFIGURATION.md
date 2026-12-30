@@ -26,7 +26,7 @@ Hosts should translate their administrative units explicitly.
 | FirstEventTimeout | 30 s | At least 1 ms; bounds the first semantic stream event. |
 | StreamIdleTimeout | 60 s | At least 1 ms; bounds subsequent upstream stream reads. |
 | StreamKeepalive | HTTP default (15 s) | Zero inherits the protocol default; an explicit value must be at least 1 ms. Controls client SSE heartbeats before the first semantic event and between events. |
-| FinalizationTimeout | 5 s | At least 1 ms; completion/cancellation accounting and stored-response writes use the requested model's captured budget independently of request cancellation. |
+| FinalizationTimeout | 5 s | Any positive Go duration, including sub-millisecond values; completion/cancellation accounting and stored-response writes use the requested model's captured budget independently of request cancellation. |
 | CacheTTL | 5 min | Positive response-cache lifetime. |
 | CacheTimeout | 250 ms | Positive cache-port Get/Set/Delete operation budget. |
 | CacheFillWait | 5 s | Positive maximum coalescing wait; expiry permits independent inference through normal admission. |

@@ -88,8 +88,8 @@ func (p InvocationPolicy) Validate() error {
 	if p.RequestTimeout < time.Millisecond || p.FirstEventTimeout < time.Millisecond || p.StreamIdleTimeout < time.Millisecond {
 		return errors.New("request and stream timeouts must be at least one millisecond")
 	}
-	if p.FinalizationTimeout < time.Millisecond || (p.StreamKeepalive != 0 && p.StreamKeepalive < time.Millisecond) {
-		return errors.New("finalization timeout and explicit stream keepalive must be at least one millisecond")
+	if p.FinalizationTimeout <= 0 || (p.StreamKeepalive != 0 && p.StreamKeepalive < time.Millisecond) {
+		return errors.New("finalization timeout must be positive and explicit stream keepalive must be at least one millisecond")
 	}
 	if p.CacheTTL < 1 || p.CacheTimeout < 1 || p.CacheFillWait < 1 || p.MaxCacheEntryBytes < 1 {
 		return errors.New("cache TTL, timeouts, and entry bound must be positive")
