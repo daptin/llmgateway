@@ -10,7 +10,9 @@ engine per model or mutate engine options per request.
 ## Defaults and validation
 
 Zero fields inherit the matching engine constructor option, then the bundled
-default below. Negative values are invalid. Zero does not disable a feature;
+default below. `StreamKeepalive` is an HTTP-only override: zero inherits the
+existing protocol `Options.StreamKeepalive` default (15 seconds). Negative values
+are invalid. Zero does not disable a feature;
 cache eligibility remains controlled by the existing `exact_cache` model
 capability and guardrail cache stability. Durations are Go `time.Duration` values.
 Hosts should translate their administrative units explicitly.
@@ -23,6 +25,8 @@ Hosts should translate their administrative units explicitly.
 | RequestTimeout | 120 s | At least 1 ms; bounds normalization, authorization, checks, cache/admission and inference after model lookup. |
 | FirstEventTimeout | 30 s | At least 1 ms; bounds the first semantic stream event. |
 | StreamIdleTimeout | 60 s | At least 1 ms; bounds subsequent upstream stream reads. |
+| StreamKeepalive | HTTP default (15 s) | Zero inherits the protocol default; an explicit value must be at least 1 ms. Controls client SSE heartbeats before the first semantic event and between events. |
+| FinalizationTimeout | 5 s | At least 1 ms; completion/cancellation accounting and stored-response writes use the requested model's captured budget independently of request cancellation. |
 | CacheTTL | 5 min | Positive response-cache lifetime. |
 | CacheTimeout | 250 ms | Positive cache-port Get/Set/Delete operation budget. |
 | CacheFillWait | 5 s | Positive maximum coalescing wait; expiry permits independent inference through normal admission. |
@@ -33,8 +37,10 @@ then the engine's 4096-token default. No second output-default policy is added.
 Deployment request/connect timeouts still bound each adapter attempt. An earlier
 incoming context deadline always wins. Only retryable failures can advance to the
 next route; streaming never retries after semantic output is committed. Admission
-reserves the bounded complete plan, and terminalization retains its separate
-server-wide deadline even when request cancellation has occurred.
+reserves the bounded complete plan. Terminalization uses the requested model's
+separate finalization deadline even when request cancellation has occurred.
+Deployment coordination and health-probe cleanup retain their existing engine
+infrastructure budget.
 
 `protocol/openai.Options.TotalRequestTimeout` is now an optional explicit HTTP
 cap. Zero leaves inference deadlines to the model/engine, so an implicit protocol
@@ -42,7 +48,12 @@ default cannot truncate a longer model policy. Models, Files, Batches, and store
 Response GET/DELETE operations retain a two-minute context deadline when this
 option is zero. A positive explicit cap still bounds the whole HTTP request, and
 negative values are invalid. Hosts retain
-responsibility for server-wide request-body/read limits and keepalive settings.
+responsibility for server-wide request-body/read limits. Explicit model keepalive
+intervals take precedence over the protocol default, including longer intervals.
+The HTTP adapter receives the interval from the same captured model snapshot as
+stream setup; it does not resolve a second snapshot. Hosts calling
+`protocol/openai.NewHandler` directly implement its stream-policy notification
+callback; the normal `Engine.Handler` composition supplies the local adapter.
 
 | Circuit field | Bundled default | Validation |
 |---|---|---|

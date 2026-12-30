@@ -129,7 +129,7 @@ func New(dependencies Dependencies, options Options) (*Engine, error) {
 		return nil, errors.New("adapters, authorizer, metering, counters, cache, guardrails, telemetry, selector, and clock are required")
 	}
 	policy := catalog.InvocationPolicy{MaxAttempts: options.MaxAttempts, BaseRetryDelay: options.BaseRetryDelay, MaxRetryDelay: options.MaxRetryDelay,
-		RequestTimeout: options.RequestTimeout, FirstEventTimeout: options.FirstEventTimeout, StreamIdleTimeout: options.StreamIdleTimeout,
+		FinalizationTimeout: options.FinalizationTimeout, RequestTimeout: options.RequestTimeout, FirstEventTimeout: options.FirstEventTimeout, StreamIdleTimeout: options.StreamIdleTimeout,
 		CacheTTL: options.CacheTTL, CacheTimeout: options.CacheTimeout, CacheFillWait: options.CacheFillWait, MaxCacheEntryBytes: options.MaxCacheEntryBytes}.WithDefaults(catalog.DefaultInvocationPolicy())
 	if err := policy.Validate(); err != nil {
 		return nil, err
@@ -143,12 +143,6 @@ func New(dependencies Dependencies, options Options) (*Engine, error) {
 	}
 	if options.DefaultMaxOutputTokens < 1 {
 		return nil, errors.New("default maximum output tokens must be positive")
-	}
-	if options.FinalizationTimeout == 0 {
-		options.FinalizationTimeout = 5 * time.Second
-	}
-	if options.FinalizationTimeout < 0 {
-		return nil, errors.New("finalization timeout must be positive")
 	}
 	if options.HealthProbeWorkers == 0 {
 		options.HealthProbeWorkers = 8
@@ -165,7 +159,7 @@ func New(dependencies Dependencies, options Options) (*Engine, error) {
 		authorizer: dependencies.Authorizer, metering: dependencies.Metering, counters: dependencies.Counters, cache: dependencies.Cache,
 		responses:  dependencies.Responses,
 		guardrails: dependencies.Guardrails, telemetry: dependencies.Telemetry, selector: dependencies.Selector,
-		clock: dependencies.Clock, policy: policy, circuit: circuit, defaultMaxOutputTokens: options.DefaultMaxOutputTokens, finalizationTimeout: options.FinalizationTimeout,
+		clock: dependencies.Clock, policy: policy, circuit: circuit, defaultMaxOutputTokens: options.DefaultMaxOutputTokens, finalizationTimeout: policy.FinalizationTimeout,
 		healthProbeWorkers: options.HealthProbeWorkers, healthLast: make(map[contract.ID]time.Time), healthActive: make(map[contract.ID]bool),
 		drained: drained,
 	}, nil
@@ -816,8 +810,8 @@ func (e *Engine) closeSnapshots() {
 	}
 }
 
-func (e *Engine) finalize(parent context.Context, completion contract.Completion) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), e.finalizationTimeout)
+func (e *Engine) finalize(parent context.Context, timeout time.Duration, completion contract.Completion) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
 	defer cancel()
 	if err := e.metering.Complete(ctx, completion); err != nil {
 		return publicError(contract.ErrorInternal, "metering completion failed", 500, false, err)
@@ -826,7 +820,7 @@ func (e *Engine) finalize(parent context.Context, completion contract.Completion
 }
 
 func (e *Engine) finalizePrepared(parent context.Context, prepared preparedRequest, completion contract.Completion) error {
-	err := e.finalize(parent, completion)
+	err := e.finalize(parent, prepared.model.Invocation.FinalizationTimeout, completion)
 	if completion.Status != "succeeded" {
 		err = errors.Join(err, e.failStoredResponse(parent, prepared, "failed"))
 	}
@@ -834,8 +828,8 @@ func (e *Engine) finalizePrepared(parent context.Context, prepared preparedReque
 	return err
 }
 
-func (e *Engine) cancel(parent context.Context, cancellation contract.Cancellation) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), e.finalizationTimeout)
+func (e *Engine) cancel(parent context.Context, timeout time.Duration, cancellation contract.Cancellation) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
 	defer cancel()
 	if err := e.metering.Cancel(ctx, cancellation); err != nil {
 		return publicError(contract.ErrorInternal, "metering cancellation failed", 500, false, err)
@@ -844,7 +838,7 @@ func (e *Engine) cancel(parent context.Context, cancellation contract.Cancellati
 }
 
 func (e *Engine) cancelPrepared(parent context.Context, prepared preparedRequest, cancellation contract.Cancellation) error {
-	err := e.cancel(parent, cancellation)
+	err := e.cancel(parent, prepared.model.Invocation.FinalizationTimeout, cancellation)
 	err = errors.Join(err, e.failStoredResponse(parent, prepared, "cancelled"))
 	e.recordTerminal(parent, prepared, "cancelled", contract.ErrorProvider, "", cancellation.Usage, cancellation.Attempts, cancellation.EndedAt, err)
 	return err

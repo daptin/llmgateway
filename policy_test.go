@@ -35,13 +35,18 @@ func newPolicyFixture(document catalog.Document, provider adapter.Adapter) *poli
 }
 func (f *policyFixture) node(t *testing.T) *llmgateway.Engine {
 	t.Helper()
+	return f.nodeWithMetering(t, f.metering, f.clock)
+}
+
+func (f *policyFixture) nodeWithMetering(t *testing.T, metering llmgateway.MeteringPort, clock llmgateway.Clock) *llmgateway.Engine {
+	t.Helper()
 	registry := adapter.NewRegistry()
 	if err := registry.Register("test", adapter.FactoryFunc(func(context.Context, catalog.Provider, adapter.Secret) (adapter.Adapter, error) {
 		return f.provider, nil
 	})); err != nil {
 		t.Fatal(err)
 	}
-	engine, err := llmgateway.New(llmgateway.Dependencies{Catalog: f.source, Adapters: registry, Authorizer: f.authorizer, Metering: f.metering, Counters: f.counters, Cache: f.cache, Guardrails: guardrail.NewRegistry(), Telemetry: llmgateway.DiscardTelemetrySink{}, Selector: testkit.NewSelector(0), Clock: f.clock}, llmgateway.Options{})
+	engine, err := llmgateway.New(llmgateway.Dependencies{Catalog: f.source, Adapters: registry, Authorizer: f.authorizer, Metering: metering, Counters: f.counters, Cache: f.cache, Guardrails: guardrail.NewRegistry(), Telemetry: llmgateway.DiscardTelemetrySink{}, Selector: testkit.NewSelector(0), Clock: clock}, llmgateway.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

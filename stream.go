@@ -44,6 +44,10 @@ type GatewayStream struct {
 type EventStream = contract.EventStream
 
 func (e *Engine) Stream(ctx context.Context, principal contract.Principal, request contract.Request) (EventStream, error) {
+	return e.stream(ctx, principal, request, func(time.Duration) error { return nil })
+}
+
+func (e *Engine) stream(ctx context.Context, principal contract.Principal, request contract.Request, policy func(time.Duration) error) (EventStream, error) {
 	if !e.beginRequest() {
 		return nil, ErrDraining
 	}
@@ -66,6 +70,9 @@ func (e *Engine) Stream(ctx context.Context, principal contract.Principal, reque
 			cancelRequest()
 		}
 	}()
+	if err := policy(prepared.model.Invocation.StreamKeepalive); err != nil {
+		return nil, err
+	}
 	prepared, err = e.resolve(ctx, principal, prepared)
 	if err != nil {
 		return nil, err

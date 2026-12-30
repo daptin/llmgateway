@@ -23,7 +23,9 @@ import (
 
 type Engine interface {
 	Invoke(context.Context, contract.Principal, contract.Request) (contract.Response, error)
-	Stream(context.Context, contract.Principal, contract.Request) (contract.EventStream, error)
+	// Stream reports the captured model keepalive exactly once before setup
+	// work. Zero uses the protocol default; failed notification aborts setup.
+	Stream(context.Context, contract.Principal, contract.Request, func(time.Duration) error) (contract.EventStream, error)
 	Snapshot() (*catalog.Snapshot, error)
 	Authorize(context.Context, contract.Principal, string) error
 	GetResponse(context.Context, contract.Principal, contract.ID) (contract.Response, error)
@@ -134,7 +136,7 @@ type asyncResult[T any] struct {
 	err   error
 }
 
-func awaitWithKeepalive[T any](ctx context.Context, interval time.Duration, operation func() (T, error), keepalive func() error, abandon func(T)) (T, error) {
+func awaitWithKeepalive[T any](ctx context.Context, intervals <-chan time.Duration, operation func() (T, error), keepalive func() error, abandon func(T)) (T, time.Duration, error) {
 	result := make(chan asyncResult[T])
 	go func() {
 		value, err := operation()
@@ -146,21 +148,15 @@ func awaitWithKeepalive[T any](ctx context.Context, interval time.Duration, oper
 			}
 		}
 	}()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case completed := <-result:
-			return completed.value, completed.err
-		case <-ticker.C:
-			if err := keepalive(); err != nil {
-				var zero T
-				return zero, err
-			}
-		case <-ctx.Done():
-			var zero T
-			return zero, ctx.Err()
-		}
+	select {
+	case interval := <-intervals:
+		value, err := receiveWithKeepalive(ctx, result, interval, keepalive)
+		return value, interval, err
+	case completed := <-result:
+		return completed.value, 0, completed.err
+	case <-ctx.Done():
+		var zero T
+		return zero, 0, ctx.Err()
 	}
 }
 
@@ -250,9 +246,22 @@ func (h *Handler) startSSE(response http.ResponseWriter, request *http.Request, 
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(request.Context())
-	session := &sseSession{ctx: ctx, cancel: cancel, response: response, flusher: flusher, keepalive: h.keepalive}
-	session.stream, err = awaitWithKeepalive(ctx, h.keepalive,
-		func() (contract.EventStream, error) { return h.engine.Stream(ctx, principal, canonical) }, session.writeKeepalive, closeAbandonedStream)
+	session := &sseSession{ctx: ctx, cancel: cancel, response: response, flusher: flusher}
+	intervals := make(chan time.Duration)
+	session.stream, session.keepalive, err = awaitWithKeepalive(ctx, intervals,
+		func() (contract.EventStream, error) {
+			return h.engine.Stream(ctx, principal, canonical, func(interval time.Duration) error {
+				if interval == 0 {
+					interval = h.keepalive
+				}
+				select {
+				case intervals <- interval:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		}, session.writeKeepalive, closeAbandonedStream)
 	if err != nil {
 		return session, err
 	}

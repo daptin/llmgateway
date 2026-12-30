@@ -1,8 +1,12 @@
 package llmgateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"time"
+
+	"github.com/daptin/llmgateway/contract"
 
 	"github.com/daptin/llmgateway/protocol/openai"
 )
@@ -17,7 +21,7 @@ type HTTPOptions struct {
 
 // Handler exposes the engine's supported OpenAI-compatible HTTP routes.
 func (e *Engine) Handler(options HTTPOptions) (http.Handler, error) {
-	protocolHandler, err := openai.NewHandler(e, options.Authenticator, options.Protocol)
+	protocolHandler, err := openai.NewHandler(httpEngine{e}, options.Authenticator, options.Protocol)
 	if err != nil {
 		return nil, err
 	}
@@ -37,6 +41,14 @@ func (e *Engine) Handler(options HTTPOptions) (http.Handler, error) {
 		writeStatus(response, code, status)
 	})
 	return mux, nil
+}
+
+// The HTTP adapter exposes the captured stream interval without changing the
+// public direct-stream interface or resolving a second catalog snapshot.
+type httpEngine struct{ *Engine }
+
+func (e httpEngine) Stream(ctx context.Context, principal contract.Principal, request contract.Request, policy func(time.Duration) error) (contract.EventStream, error) {
+	return e.Engine.stream(ctx, principal, request, policy)
 }
 
 func writeStatus(response http.ResponseWriter, code int, status Status) {

@@ -45,8 +45,11 @@ func (f *fakeEngine) Invoke(_ context.Context, _ contract.Principal, request con
 	return f.invokeResult, f.invokeErr
 }
 
-func (f *fakeEngine) Stream(ctx context.Context, _ contract.Principal, request contract.Request) (contract.EventStream, error) {
+func (f *fakeEngine) Stream(ctx context.Context, _ contract.Principal, request contract.Request, policy func(time.Duration) error) (contract.EventStream, error) {
 	f.streamRequest = request
+	if err := policy(0); err != nil {
+		return nil, err
+	}
 	if f.streamWait != nil {
 		select {
 		case <-f.streamWait:

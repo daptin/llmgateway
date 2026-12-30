@@ -106,7 +106,7 @@ func (e *Engine) saveResponse(parent context.Context, prepared preparedRequest, 
 	if err != nil || len(encoded) > MaxResponseHistoryBytes {
 		return publicError(contract.ErrorInvalidRequest, "stored response exceeds history size limit", 413, false, err)
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), e.finalizationTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), prepared.model.Invocation.FinalizationTimeout)
 	defer cancel()
 	if err := e.responses.Save(ctx, prepared.principal, stored); err != nil {
 		return normalizeError(err, contract.ErrorUnavailable, 503, false)

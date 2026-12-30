@@ -6,18 +6,22 @@ import (
 )
 
 // InvocationPolicy is captured with the requested model, including across fallback
-// routes. Zero fields inherit the engine defaults; negative fields are invalid.
+// routes. Zero fields inherit defaults; StreamKeepalive uses the HTTP protocol
+// default. Negative fields are invalid.
 type InvocationPolicy struct {
-	MaxAttempts        int
-	BaseRetryDelay     time.Duration
-	MaxRetryDelay      time.Duration
-	RequestTimeout     time.Duration
-	FirstEventTimeout  time.Duration
-	StreamIdleTimeout  time.Duration
-	CacheTTL           time.Duration
-	CacheTimeout       time.Duration
-	CacheFillWait      time.Duration
-	MaxCacheEntryBytes int
+	MaxAttempts       int
+	BaseRetryDelay    time.Duration
+	MaxRetryDelay     time.Duration
+	RequestTimeout    time.Duration
+	FirstEventTimeout time.Duration
+	StreamIdleTimeout time.Duration
+	// StreamKeepalive is an HTTP override; zero inherits the protocol default.
+	StreamKeepalive     time.Duration
+	FinalizationTimeout time.Duration
+	CacheTTL            time.Duration
+	CacheTimeout        time.Duration
+	CacheFillWait       time.Duration
+	MaxCacheEntryBytes  int
 }
 
 type CircuitPolicy struct {
@@ -29,7 +33,7 @@ type CircuitPolicy struct {
 func DefaultInvocationPolicy() InvocationPolicy {
 	return InvocationPolicy{MaxAttempts: 3, BaseRetryDelay: 100 * time.Millisecond, MaxRetryDelay: 2 * time.Second,
 		RequestTimeout: 120 * time.Second, FirstEventTimeout: 30 * time.Second, StreamIdleTimeout: 60 * time.Second,
-		CacheTTL: 5 * time.Minute, CacheTimeout: 250 * time.Millisecond, CacheFillWait: 5 * time.Second, MaxCacheEntryBytes: 8 << 20}
+		FinalizationTimeout: 5 * time.Second, CacheTTL: 5 * time.Minute, CacheTimeout: 250 * time.Millisecond, CacheFillWait: 5 * time.Second, MaxCacheEntryBytes: 8 << 20}
 }
 func DefaultCircuitPolicy() CircuitPolicy {
 	return CircuitPolicy{Failures: 5, Window: 30 * time.Second, Cooldown: 15 * time.Second}
@@ -54,6 +58,12 @@ func (p InvocationPolicy) WithDefaults(d InvocationPolicy) InvocationPolicy {
 	if p.StreamIdleTimeout == 0 {
 		p.StreamIdleTimeout = d.StreamIdleTimeout
 	}
+	if p.StreamKeepalive == 0 {
+		p.StreamKeepalive = d.StreamKeepalive
+	}
+	if p.FinalizationTimeout == 0 {
+		p.FinalizationTimeout = d.FinalizationTimeout
+	}
 	if p.CacheTTL == 0 {
 		p.CacheTTL = d.CacheTTL
 	}
@@ -77,6 +87,9 @@ func (p InvocationPolicy) Validate() error {
 	}
 	if p.RequestTimeout < time.Millisecond || p.FirstEventTimeout < time.Millisecond || p.StreamIdleTimeout < time.Millisecond {
 		return errors.New("request and stream timeouts must be at least one millisecond")
+	}
+	if p.FinalizationTimeout < time.Millisecond || (p.StreamKeepalive != 0 && p.StreamKeepalive < time.Millisecond) {
+		return errors.New("finalization timeout and explicit stream keepalive must be at least one millisecond")
 	}
 	if p.CacheTTL < 1 || p.CacheTimeout < 1 || p.CacheFillWait < 1 || p.MaxCacheEntryBytes < 1 {
 		return errors.New("cache TTL, timeouts, and entry bound must be positive")
