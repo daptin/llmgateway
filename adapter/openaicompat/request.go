@@ -13,22 +13,23 @@ import (
 )
 
 type deploymentParameters struct {
-	Chat            map[string]json.RawMessage `json:"chat,omitempty"`
-	TextCompletion  map[string]json.RawMessage `json:"text_completion,omitempty"`
-	Responses       map[string]json.RawMessage `json:"responses,omitempty"`
-	ResponseCompact map[string]json.RawMessage `json:"response_compaction,omitempty"`
-	Embeddings      map[string]json.RawMessage `json:"embeddings,omitempty"`
-	ImageGeneration map[string]json.RawMessage `json:"image_generation,omitempty"`
-	ImageEdit       map[string]json.RawMessage `json:"image_edit,omitempty"`
-	ImageVariation  map[string]json.RawMessage `json:"image_variation,omitempty"`
-	Moderation      map[string]json.RawMessage `json:"moderation,omitempty"`
-	Rerank          map[string]json.RawMessage `json:"rerank,omitempty"`
-	AudioSpeech     map[string]json.RawMessage `json:"audio_speech,omitempty"`
-	Transcription   map[string]json.RawMessage `json:"audio_transcription,omitempty"`
-	Translation     map[string]json.RawMessage `json:"audio_translation,omitempty"`
-	Search          map[string]json.RawMessage `json:"search,omitempty"`
-	OCR             map[string]json.RawMessage `json:"ocr,omitempty"`
-	Decision        map[string]json.RawMessage `json:"decision,omitempty"`
+	Chat                map[string]json.RawMessage `json:"chat,omitempty"`
+	TextCompletion      map[string]json.RawMessage `json:"text_completion,omitempty"`
+	Responses           map[string]json.RawMessage `json:"responses,omitempty"`
+	ResponseCompact     map[string]json.RawMessage `json:"response_compaction,omitempty"`
+	Embeddings          map[string]json.RawMessage `json:"embeddings,omitempty"`
+	ImageGeneration     map[string]json.RawMessage `json:"image_generation,omitempty"`
+	ImageEdit           map[string]json.RawMessage `json:"image_edit,omitempty"`
+	ImageVariation      map[string]json.RawMessage `json:"image_variation,omitempty"`
+	Moderation          map[string]json.RawMessage `json:"moderation,omitempty"`
+	Rerank              map[string]json.RawMessage `json:"rerank,omitempty"`
+	AudioSpeech         map[string]json.RawMessage `json:"audio_speech,omitempty"`
+	Transcription       map[string]json.RawMessage `json:"audio_transcription,omitempty"`
+	Translation         map[string]json.RawMessage `json:"audio_translation,omitempty"`
+	Search              map[string]json.RawMessage `json:"search,omitempty"`
+	OCR                 map[string]json.RawMessage `json:"ocr,omitempty"`
+	Decision            map[string]json.RawMessage `json:"decision,omitempty"`
+	DecisionTokenLimits *decisionTokenLimits       `json:"decision_token_limits,omitempty"`
 }
 
 type encodedRequest struct {
@@ -116,6 +117,11 @@ func parseDeploymentParameters(raw json.RawMessage) (deploymentParameters, error
 	var parameters deploymentParameters
 	if err := jsonx.DecodeOne(bytes.NewReader(trimmed), &parameters); err != nil {
 		return deploymentParameters{}, fmt.Errorf("invalid OpenAI-compatible deployment parameters: %w", err)
+	}
+	if parameters.DecisionTokenLimits != nil {
+		if err := parameters.DecisionTokenLimits.validate(); err != nil {
+			return deploymentParameters{}, err
+		}
 	}
 	for operation, values := range map[contract.Operation]map[string]json.RawMessage{
 		contract.OperationChat: parameters.Chat, contract.OperationResponses: parameters.Responses,

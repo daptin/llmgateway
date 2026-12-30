@@ -87,3 +87,47 @@ func TestTypeSafeProviderCapabilitiesAndNetworkPolicy(t *testing.T) {
 		t.Fatal("allowed canonical override")
 	}
 }
+
+func TestDecisionUsageQuoteUsesOnlyBackendLimits(t *testing.T) {
+	request, err := openai.DecodeDecisionRequest("r", []byte(decisionInput))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{}
+	if _, bounded, err := a.QuoteUsage(deployment(), request); err != nil || bounded {
+		t.Fatalf("unconfigured quote: %v %v", bounded, err)
+	}
+	for _, invalid := range []string{`{}`, `{"input_tokens":1}`, `{"input_tokens":0,"output_tokens":1}`, `{"input_tokens":10,"output_tokens":-1}`, `{"input_tokens":9223372036854775807,"output_tokens":1}`} {
+		if _, _, err := a.QuoteUsage(deploymentWithParameters(`{"decision_token_limits":`+invalid+`}`), request); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
+	}
+	d := deploymentWithParameters(`{"decision_token_limits":{"input_tokens":4096,"output_tokens":512},"decision":{"vendor_setting":true}}`)
+	quote, bounded, err := a.QuoteUsage(d, request)
+	if err != nil || !bounded || quote.InputTokens != 4096 || quote.OutputTokens != 512 || quote.TotalTokens != 4608 {
+		t.Fatalf("quote=%+v bounded=%v err=%v", quote, bounded, err)
+	}
+	encoded, err := encodeRequest(d, request)
+	if err != nil || strings.Contains(string(encoded.body), "decision_token_limits") || !strings.Contains(string(encoded.body), "vendor_setting") {
+		t.Fatalf("backend limits leaked upstream: %s %v", encoded.body, err)
+	}
+	if _, err := openai.DecodeDecisionRequest("r", []byte(strings.Replace(decisionInput, `"state":`, `"decision_token_limits":{"input_tokens":1,"output_tokens":1},"state":`, 1))); err == nil {
+		t.Fatal("caller selected trusted bounds")
+	}
+}
+
+func TestDecisionProviderCannotReturnAnswersBeyondDeclaredUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, decisionOutput) }))
+	defer server.Close()
+	a := buildAdapter(t, server, `{}`, Factory{})
+	defer a.CloseIdleConnections()
+	request, err := openai.DecodeDecisionRequest("r", []byte(decisionInput))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := a.Invoke(context.Background(), deploymentWithParameters(`{"decision_token_limits":{"input_tokens":100,"output_tokens":10}}`), request)
+	var providerErr *contract.Error
+	if !errors.As(err, &providerErr) || providerErr.Retryable || result.Decision != nil || result.Usage.InputTokens != 123 || result.Usage.OutputTokens != 12 {
+		t.Fatalf("provider contract violation: %+v %v", result, err)
+	}
+}

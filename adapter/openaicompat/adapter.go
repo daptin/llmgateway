@@ -182,7 +182,18 @@ func (a *Adapter) Invoke(ctx context.Context, deployment catalog.Deployment, req
 		return contract.Response{}, providerFailure("upstream response exceeded the configured bound", err)
 	}
 	if request.Operation == contract.OperationDecision {
-		return decodeDecisionResponse(request, payload)
+		result, err := decodeDecisionResponse(request, payload)
+		quote, bounded, quoteErr := a.QuoteUsage(deployment, request)
+		if quoteErr != nil {
+			return contract.Response{}, invalidRequest("invalid decision token limits", quoteErr)
+		}
+		if bounded && (result.Usage.InputTokens > quote.InputTokens || result.Usage.OutputTokens > quote.OutputTokens || result.Usage.TotalTokens > quote.TotalTokens) {
+			result.Decision = nil
+			failure := providerFailure("provider exceeded configured decision token limits", nil)
+			failure.Retryable = false
+			return result, failure
+		}
+		return result, err
 	}
 	var decoded contract.Response
 	if request.Operation == contract.OperationAudioSpeech || request.Operation == contract.OperationTranscription || request.Operation == contract.OperationTranslation {

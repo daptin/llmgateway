@@ -110,9 +110,17 @@ func TestDecisionHTTPInvokeCacheRevocationAndFailedUsage(t *testing.T) {
 	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"noul":0.5`) || calls.Load() != 1 {
 		t.Fatalf("cache convergence: calls=%d %d %s", calls.Load(), recorder.Code, recorder.Body.String())
 	}
+	request.ID = "bounded-cache"
+	if _, err := engine.Invoke(contract.WithBoundedTokenExposure(context.Background()), principal, request); err != nil || calls.Load() != 1 {
+		t.Fatalf("bounded cache: %v", err)
+	}
+	admissions := meter.Admissions()
+	if !admissions[len(admissions)-1].TokensBounded {
+		t.Fatal("known cached usage was not bounded")
+	}
 	authorizer.denied.Store(true)
 	request.ID = "revoked"
-	if _, err := engine.Invoke(context.Background(), principal, request); err == nil || calls.Load() != 1 || len(meter.Admissions()) != 2 {
+	if _, err := engine.Invoke(context.Background(), principal, request); err == nil || calls.Load() != 1 || len(meter.Admissions()) != 3 {
 		t.Fatalf("revocation bypass: %v", err)
 	}
 	authorizer.denied.Store(false)
@@ -142,4 +150,98 @@ func TestDecisionHTTPInvokeCacheRevocationAndFailedUsage(t *testing.T) {
 	if _, err := engine.Invoke(context.Background(), principal, request); err == nil || calls.Load() != before {
 		t.Fatal("admission denial reached provider")
 	}
+}
+
+func TestDecisionBudgetQuotesIncludeRetriesAndAttemptSettlement(t *testing.T) {
+	var calls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			http.Error(w, "retry", 500)
+			return
+		}
+		var request struct {
+			State string `json:"state"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		usage := `,"usage":{"input_tokens":20,"output_tokens":3}`
+		if request.State == "missing" {
+			usage = ""
+		}
+		fmt.Fprintf(w, `{"model":"jev-pinned","answers":{"review":{"type":"noul","noul":0.5}}%s}`, usage)
+	}))
+	defer upstream.Close()
+	document := testDocument()
+	document.Providers[0].Type = "typesafe"
+	document.Providers[0].BaseURL = upstream.URL + "/v1"
+	document.Providers[0].AllowInsecure = true
+	document.Providers[0].AllowPrivateNetwork = true
+	document.Providers[0].SecretRef = "key"
+	document.Models[0].Operations = []contract.Operation{contract.OperationDecision}
+	document.Models[0].Invocation.MaxAttempts = 2
+	first := document.Deployments[0]
+	first.Operations = []contract.Operation{contract.OperationDecision}
+	first.Parameters = json.RawMessage(`{"decision_token_limits":{"input_tokens":1000,"output_tokens":100}}`)
+	first.Pricing.Rates = map[string]int64{"input_tokens": 1_000_000, "output_tokens": 0}
+	second := first
+	second.ID = "second"
+	second.Name = "second"
+	second.Priority = 1
+	second.Parameters = json.RawMessage(`{"decision_token_limits":{"input_tokens":2000,"output_tokens":200}}`)
+	second.Pricing.Rates = map[string]int64{"input_tokens": 2_000_000, "output_tokens": 1_000_000}
+	document.Deployments = []catalog.Deployment{first, second}
+	registry := adapter.NewRegistry()
+	_ = registry.Register("typesafe", openaicompat.Factory{})
+	clock := testkit.NewAutoClock(time.Now())
+	meter := testkit.NewMeteringRecorder()
+	source := testkit.NewCatalogSource(document)
+	engine, err := llmgateway.New(llmgateway.Dependencies{Catalog: source, Adapters: registry, Secrets: testkit.SecretResolver{"key": []byte("key")}, Authorizer: testkit.AllowAuthorizer{}, Metering: meter, Counters: testkit.NewCounterStore(clock.Now), Cache: llmgateway.DisabledResponseCache{}, Guardrails: guardrail.NewRegistry(), Telemetry: llmgateway.DiscardTelemetrySink{}, Selector: testkit.NewSelector(0), Clock: clock}, llmgateway.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Drain(context.Background())
+	request, err := openai.DecodeDecisionRequest("retry", []byte(`{"model":"model","state":"invoice","questions":{"review":{"type":"noul","instructions":"Review?"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := contract.WithBoundedTokenExposure(context.Background())
+	if _, err := engine.Invoke(ctx, contract.Principal{}, request); err != nil {
+		t.Fatal(err)
+	}
+	admission := meter.Admissions()[0]
+	if !admission.TokensBounded || !admission.PricesKnown || admission.EstimatedUsage.InputTokens != 3000 || admission.EstimatedUsage.OutputTokens != 300 || admission.EstimatedUsage.CostMicros != 5200 || len(admission.Quotes) != 2 {
+		t.Fatalf("reservation=%+v", admission)
+	}
+	completion, ok := meter.Completion("retry")
+	if !ok || completion.Usage.TotalTokens != 1123 || completion.Usage.CostMicros != 1043 {
+		t.Fatalf("settlement=%+v", completion)
+	}
+	request.ID = "missing"
+	request.Decision.State = json.RawMessage(`"missing"`)
+	if _, err := engine.Invoke(ctx, contract.Principal{}, request); err != nil {
+		t.Fatal(err)
+	}
+	completion, _ = meter.Completion("missing")
+	if !completion.Usage.Estimated || completion.Usage.InputTokens != 1000 || completion.Usage.OutputTokens != 100 {
+		t.Fatalf("missing usage did not retain attempt ceiling: %+v", completion)
+	}
+	document.Revision++
+	document.Deployments[1].Parameters = nil
+	source.Set(document)
+	if err := engine.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	meter.RejectAdmissions(llmgateway.ErrAdmissionDenied)
+	request.ID = "missing-attempt-bound"
+	before := calls.Load()
+	if _, err := engine.Invoke(ctx, contract.Principal{}, request); err == nil || calls.Load() != before {
+		t.Fatal("unbounded retry plan reached provider")
+	}
+	admissions := meter.Admissions()
+	if admissions[len(admissions)-1].TokensBounded {
+		t.Fatal("missing retry bound was ignored")
+	}
+
 }
