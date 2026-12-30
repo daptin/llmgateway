@@ -85,6 +85,16 @@ func applyRequestExposure(request *contract.Request) error {
 	}
 	var output int64
 	switch request.Operation {
+	case contract.OperationDecision:
+		if request.Decision == nil {
+			return errors.New("decision payload is required")
+		}
+		raw, err := json.Marshal(request.Decision)
+		if err != nil {
+			return err
+		}
+		request.EstimatedUsage.InputTokens = max(request.EstimatedUsage.InputTokens, int64(len(raw)))
+		request.EstimatedUsage.Estimated = true
 	case contract.OperationChat:
 		if request.Chat == nil || request.Chat.N < 0 || request.Chat.MaxCompletionTokens < 0 ||
 			(request.Chat.N > 0 && request.Chat.MaxCompletionTokens > math.MaxInt64/int64(request.Chat.N)) {

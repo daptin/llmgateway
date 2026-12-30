@@ -51,6 +51,9 @@ func (r Request) Validate() error {
 	if r.Search != nil {
 		count++
 	}
+	if r.Decision != nil {
+		count++
+	}
 	if r.OCR != nil {
 		count++
 	}
@@ -61,6 +64,11 @@ func (r Request) Validate() error {
 		return errors.New("operation does not support streaming")
 	}
 	switch r.Operation {
+	case OperationDecision:
+		if r.MaxOutputTokens != 0 {
+			return errors.New("decision requests do not accept output token controls")
+		}
+		return r.Decision.Validate()
 	case OperationChat:
 		if r.Chat == nil || len(r.Chat.Messages) == 0 {
 			return errors.New("chat request requires messages")

@@ -541,6 +541,12 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 		response, normalized := e.invokeProvider(ctx, prepared.runtime.adapters[routeAttempt.Provider.ID], routeAttempt.Deployment, statelessProviderRequest(prepared.request), lease)
 		ended := e.clock.Now()
 		if normalized != nil {
+			failedUsage := prepared.attemptExposure[index]
+			if prepared.request.Operation == contract.OperationDecision && !tokenUsageEmpty(response.Usage) && response.Usage.Valid() {
+				if settled, settleErr := prepared.settledUsage(response.Usage, routeAttempt.Deployment.Pricing); settleErr == nil {
+					failedUsage = settled
+				}
+			}
 			outcome := "failed"
 			if normalized.HTTPStatus == 499 {
 				outcome = "cancelled"
@@ -548,7 +554,7 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 			attempts = append(attempts, contract.Attempt{
 				Number: attemptNumber, ProviderID: routeAttempt.Provider.ID, DeploymentID: routeAttempt.Deployment.ID,
 				StartedAt: started, EndedAt: ended, Outcome: outcome, ErrorCode: normalized.Code,
-				HTTPStatus: normalized.HTTPStatus, Retryable: normalized.Retryable, Usage: prepared.attemptExposure[index],
+				HTTPStatus: normalized.HTTPStatus, Retryable: normalized.Retryable, Usage: failedUsage,
 			})
 			if normalized.HTTPStatus == 499 {
 				if cancelErr := cancelAdmission(contract.Cancellation{Token: prepared.token, Reason: "request_cancelled", Usage: attemptTotal(), Attempts: attempts, EndedAt: ended}); cancelErr != nil {

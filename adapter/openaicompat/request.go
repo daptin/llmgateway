@@ -28,6 +28,7 @@ type deploymentParameters struct {
 	Translation     map[string]json.RawMessage `json:"audio_translation,omitempty"`
 	Search          map[string]json.RawMessage `json:"search,omitempty"`
 	OCR             map[string]json.RawMessage `json:"ocr,omitempty"`
+	Decision        map[string]json.RawMessage `json:"decision,omitempty"`
 }
 
 type encodedRequest struct {
@@ -41,6 +42,9 @@ func encodeRequest(deployment catalog.Deployment, request contract.Request) (enc
 	var value map[string]any
 	var path string
 	switch request.Operation {
+	case contract.OperationDecision:
+		value = map[string]any{"model": deployment.UpstreamModel, "state": request.Decision.State, "questions": request.Decision.Questions}
+		path = "/systemone"
 	case contract.OperationChat:
 		value = encodeChatRequest(deployment.UpstreamModel, request)
 		path = "/chat/completions"
@@ -125,6 +129,7 @@ func parseDeploymentParameters(raw json.RawMessage) (deploymentParameters, error
 		contract.OperationTranslation: parameters.Translation,
 		contract.OperationSearch:      parameters.Search,
 		contract.OperationOCR:         parameters.OCR,
+		contract.OperationDecision:    parameters.Decision,
 	} {
 		for key := range values {
 			if key == "" {
@@ -140,6 +145,8 @@ func parseDeploymentParameters(raw json.RawMessage) (deploymentParameters, error
 
 func (parameters deploymentParameters) forOperation(operation contract.Operation) map[string]json.RawMessage {
 	switch operation {
+	case contract.OperationDecision:
+		return parameters.Decision
 	case contract.OperationChat:
 		return parameters.Chat
 	case contract.OperationTextCompletion:
@@ -176,6 +183,7 @@ func (parameters deploymentParameters) forOperation(operation contract.Operation
 }
 
 var canonicalRequestFields = map[contract.Operation]map[string]struct{}{
+	contract.OperationDecision:        fieldSet("model", "state", "questions", "stream", "max_tokens", "max_output_tokens", "max_completion_tokens"),
 	contract.OperationChat:            fieldSet("model", "messages", "stream", "stream_options", "tools", "tool_choice", "response_format", "n", "temperature", "top_p", "frequency_penalty", "presence_penalty", "max_completion_tokens", "stop", "user", "seed", "logprobs", "top_logprobs", "parallel_tool_calls", "reasoning_effort", "store", "prompt_cache_key"),
 	contract.OperationTextCompletion:  fieldSet("model", "prompt", "best_of", "echo", "frequency_penalty", "logit_bias", "logprobs", "max_tokens", "n", "presence_penalty", "seed", "stop", "stream", "stream_options", "suffix", "temperature", "top_p", "user"),
 	contract.OperationResponses:       fieldSet("model", "input", "stream", "store", "background", "instructions", "tools", "tool_choice", "text", "max_output_tokens", "temperature", "top_p", "parallel_tool_calls", "reasoning", "include", "prompt_cache_key", "safety_identifier", "service_tier", "truncation", "user", "top_logprobs", "previous_response_id"),

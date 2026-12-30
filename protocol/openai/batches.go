@@ -173,7 +173,7 @@ func validateCreateBatch(request contract.CreateBatchRequest) error {
 
 func validBatchEndpoint(endpoint string) bool {
 	switch endpoint {
-	case "/v1/chat/completions", "/v1/embeddings", "/v1/completions", "/v1/responses":
+	case "/v1/chat/completions", "/v1/embeddings", "/v1/completions", "/v1/responses", "/v1/systemone":
 		return true
 	default:
 		return false

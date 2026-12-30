@@ -85,6 +85,7 @@ func NewHandler(engine Engine, authenticator Authenticator, options Options) (*H
 	handler.mux.HandleFunc("GET /v1/responses/{id}", handler.withMetadataTimeout(handler.getResponse))
 	handler.mux.HandleFunc("DELETE /v1/responses/{id}", handler.withMetadataTimeout(handler.deleteResponse))
 	handler.mux.HandleFunc("POST /v1/embeddings", handler.embeddings)
+	handler.mux.HandleFunc("POST /v1/systemone", handler.decision)
 	handler.mux.HandleFunc("POST /v1/images/generations", handler.imageGenerations)
 	handler.mux.HandleFunc("POST /v1/images/edits", handler.imageEdits)
 	handler.mux.HandleFunc("POST /v1/images/variations", handler.imageVariations)

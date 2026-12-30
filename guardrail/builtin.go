@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/daptin/llmgateway/catalog"
@@ -163,6 +164,9 @@ func (BoundsFactory) Build(configuration catalog.Guardrail) (Checker, error) {
 }
 
 func (c boundsChecker) CheckInput(_ context.Context, request contract.Request) (Decision, error) {
+	if request.Operation == contract.OperationDecision && c.config.MaxOutputTokens > 0 {
+		return Decision{}, errors.New("output token bounds are unsupported for decision inference")
+	}
 	if c.config.MaxInputTokens > 0 && request.EstimatedUsage.InputTokens > c.config.MaxInputTokens {
 		return Decision{Allowed: false, Reason: "input_token_bound"}, nil
 	}
@@ -202,6 +206,10 @@ func strictConfig(raw json.RawMessage, destination any) error {
 
 func requestText(request contract.Request) string {
 	var builder strings.Builder
+	if request.Decision != nil {
+		raw, _ := json.Marshal(request.Decision)
+		appendDecisionJSON(&builder, raw)
+	}
 	if request.Chat != nil {
 		appendMessages(&builder, request.Chat.Messages)
 		appendTools(&builder, request.Chat.Tools)
@@ -271,6 +279,10 @@ func requestText(request contract.Request) string {
 
 func responseText(response contract.Response) string {
 	var builder strings.Builder
+	if response.Decision != nil {
+		raw, _ := json.Marshal(response.Decision.Answers)
+		appendDecisionJSON(&builder, raw)
+	}
 	if response.Chat != nil {
 		for _, choice := range response.Chat.Choices {
 			appendMessages(&builder, []contract.Message{choice.Message})
@@ -368,4 +380,40 @@ func appendTools(builder *strings.Builder, tools []contract.Tool) {
 		builder.WriteString(tool.Function.Description)
 		builder.Write(tool.Function.Parameters)
 	}
+}
+
+// Decision state is JSON application data: decode strings before text matching.
+func appendDecisionJSON(builder *strings.Builder, raw json.RawMessage) {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return
+	}
+	var appendValue func(any)
+	appendValue = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			builder.WriteString(typed)
+			builder.WriteByte('\n')
+		case []any:
+			for _, item := range typed {
+				appendValue(item)
+			}
+		case map[string]any:
+			keys := make([]string, 0, len(typed))
+			for key := range typed {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				builder.WriteString(key)
+				builder.WriteByte('\n')
+				appendValue(typed[key])
+			}
+		default:
+			encoded, _ := json.Marshal(value)
+			builder.Write(encoded)
+			builder.WriteByte('\n')
+		}
+	}
+	appendValue(value)
 }

@@ -163,6 +163,9 @@ func (e *Engine) invokeProvider(ctx context.Context, provider adapter.Adapter, d
 		e.afterAttempt(ctx, deployment, lease, result)
 	}()
 	response, err := provider.Invoke(ctx, deployment, request)
+	if err == nil && request.Operation == contract.OperationDecision {
+		err = request.Decision.ValidateResponse(response.Decision)
+	}
 	if err != nil {
 		result = normalizeError(err, contract.ErrorProvider, 502, false)
 	}
