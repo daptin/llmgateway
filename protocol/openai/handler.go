@@ -36,7 +36,8 @@ type Authenticator interface {
 
 type Options struct {
 	MaxBodyBytes int64
-	// TotalRequestTimeout is an explicit HTTP cap; zero uses model/engine inference deadlines.
+	// TotalRequestTimeout caps all HTTP routes. Zero uses model/engine inference
+	// deadlines and a two-minute context deadline for metadata operations.
 	TotalRequestTimeout time.Duration
 	StreamKeepalive     time.Duration
 	NewRequestID        func() (contract.ID, error)
@@ -79,8 +80,8 @@ func NewHandler(engine Engine, authenticator Authenticator, options Options) (*H
 	handler.mux.HandleFunc("POST /v1/completions", handler.completions)
 	handler.mux.HandleFunc("POST /v1/responses", handler.responses)
 	handler.mux.HandleFunc("POST /v1/responses/compact", handler.compactResponses)
-	handler.mux.HandleFunc("GET /v1/responses/{id}", handler.getResponse)
-	handler.mux.HandleFunc("DELETE /v1/responses/{id}", handler.deleteResponse)
+	handler.mux.HandleFunc("GET /v1/responses/{id}", handler.withMetadataTimeout(handler.getResponse))
+	handler.mux.HandleFunc("DELETE /v1/responses/{id}", handler.withMetadataTimeout(handler.deleteResponse))
 	handler.mux.HandleFunc("POST /v1/embeddings", handler.embeddings)
 	handler.mux.HandleFunc("POST /v1/images/generations", handler.imageGenerations)
 	handler.mux.HandleFunc("POST /v1/images/edits", handler.imageEdits)
@@ -96,23 +97,36 @@ func NewHandler(engine Engine, authenticator Authenticator, options Options) (*H
 	handler.mux.HandleFunc("POST /v1/search/{tool}", handler.search)
 	handler.mux.HandleFunc("POST /v1/ocr", handler.ocr)
 	handler.mux.HandleFunc("POST /ocr", handler.ocr)
-	handler.mux.HandleFunc("GET /v1/models", handler.models)
-	handler.mux.HandleFunc("GET /v1/models/{id}", handler.model)
+	handler.mux.HandleFunc("GET /v1/models", handler.withMetadataTimeout(handler.models))
+	handler.mux.HandleFunc("GET /v1/models/{id}", handler.withMetadataTimeout(handler.model))
 	if handler.files != nil {
-		handler.mux.HandleFunc("POST /v1/files", handler.createFile)
-		handler.mux.HandleFunc("GET /v1/files", handler.listFiles)
-		handler.mux.HandleFunc("GET /v1/files/{id}", handler.getFile)
-		handler.mux.HandleFunc("GET /v1/files/{id}/content", handler.getFileContent)
-		handler.mux.HandleFunc("DELETE /v1/files/{id}", handler.deleteFile)
+		handler.mux.HandleFunc("POST /v1/files", handler.withMetadataTimeout(handler.createFile))
+		handler.mux.HandleFunc("GET /v1/files", handler.withMetadataTimeout(handler.listFiles))
+		handler.mux.HandleFunc("GET /v1/files/{id}", handler.withMetadataTimeout(handler.getFile))
+		handler.mux.HandleFunc("GET /v1/files/{id}/content", handler.withMetadataTimeout(handler.getFileContent))
+		handler.mux.HandleFunc("DELETE /v1/files/{id}", handler.withMetadataTimeout(handler.deleteFile))
 	}
 	if handler.batches != nil {
-		handler.mux.HandleFunc("POST /v1/batches", handler.createBatch)
-		handler.mux.HandleFunc("GET /v1/batches", handler.listBatches)
-		handler.mux.HandleFunc("GET /v1/batches/{id}", handler.getBatch)
-		handler.mux.HandleFunc("POST /v1/batches/{id}/cancel", handler.cancelBatch)
+		handler.mux.HandleFunc("POST /v1/batches", handler.withMetadataTimeout(handler.createBatch))
+		handler.mux.HandleFunc("GET /v1/batches", handler.withMetadataTimeout(handler.listBatches))
+		handler.mux.HandleFunc("GET /v1/batches/{id}", handler.withMetadataTimeout(handler.getBatch))
+		handler.mux.HandleFunc("POST /v1/batches/{id}/cancel", handler.withMetadataTimeout(handler.cancelBatch))
 	}
 	handler.mux.HandleFunc("/", handler.notFound)
 	return handler, nil
+}
+
+// Explicit caps are applied to every route by ServeHTTP. Metadata operations
+// have no model policy, so retain their bounded default when no cap is supplied.
+func (h *Handler) withMetadataTimeout(next http.HandlerFunc) http.HandlerFunc {
+	if h.timeout > 0 {
+		return next
+	}
+	return func(response http.ResponseWriter, request *http.Request) {
+		ctx, cancel := context.WithTimeout(request.Context(), 2*time.Minute)
+		defer cancel()
+		next(response, request.WithContext(ctx))
+	}
 }
 
 type asyncResult[T any] struct {

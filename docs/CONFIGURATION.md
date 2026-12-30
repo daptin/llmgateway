@@ -38,8 +38,10 @@ server-wide deadline even when request cancellation has occurred.
 
 `protocol/openai.Options.TotalRequestTimeout` is now an optional explicit HTTP
 cap. Zero leaves inference deadlines to the model/engine, so an implicit protocol
-default cannot truncate a longer model policy. A positive explicit cap still
-bounds the whole HTTP request, and negative values are invalid. Hosts retain
+default cannot truncate a longer model policy. Models, Files, Batches, and stored
+Response GET/DELETE operations retain a two-minute context deadline when this
+option is zero. A positive explicit cap still bounds the whole HTTP request, and
+negative values are invalid. Hosts retain
 responsibility for server-wide request-body/read limits and keepalive settings.
 
 | Circuit field | Bundled default | Validation |
