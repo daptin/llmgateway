@@ -149,6 +149,9 @@ type boundsConfig struct {
 type boundsChecker struct{ config boundsConfig }
 
 func (BoundsFactory) Build(configuration catalog.Guardrail) (Checker, error) {
+	if configuration.Phase == "output" || configuration.Phase == "both" {
+		return nil, errors.New("bounds guardrails require input phase")
+	}
 	var config boundsConfig
 	if err := strictConfig(configuration.Config, &config); err != nil {
 		return nil, err

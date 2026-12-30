@@ -46,6 +46,13 @@ that field with the message and replay it unchanged after a restart. It is not
 tool arguments, gateway configuration, or an authorization source. Existing
 request/response size bounds apply.
 
+## Model invocation policy and Boolean guardrails
+
+Models can supply scoped retry, deadline and cache settings; deployments supply
+circuit settings. Register the composite checker to combine leaf policies with
+explicit AND/OR trees. See [configuration](docs/CONFIGURATION.md) for defaults,
+validation, reload semantics, HTTP deadline precedence and examples.
+
 ## Stored Responses
 
 Hosts can supply `Dependencies.Responses` as a permissioned durable

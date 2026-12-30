@@ -35,7 +35,8 @@ type Authenticator interface {
 }
 
 type Options struct {
-	MaxBodyBytes        int64
+	MaxBodyBytes int64
+	// TotalRequestTimeout is an explicit HTTP cap; zero uses model/engine inference deadlines.
 	TotalRequestTimeout time.Duration
 	StreamKeepalive     time.Duration
 	NewRequestID        func() (contract.ID, error)
@@ -61,9 +62,6 @@ func NewHandler(engine Engine, authenticator Authenticator, options Options) (*H
 	}
 	if options.MaxBodyBytes == 0 {
 		options.MaxBodyBytes = 16 << 20
-	}
-	if options.TotalRequestTimeout == 0 {
-		options.TotalRequestTimeout = 2 * time.Minute
 	}
 	if options.StreamKeepalive == 0 {
 		options.StreamKeepalive = 15 * time.Second

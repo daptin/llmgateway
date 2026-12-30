@@ -43,6 +43,10 @@ func Compile(doc Document) (*Snapshot, error) {
 		s.providers[provider.ID] = cloneProvider(provider)
 	}
 	for _, model := range doc.Models {
+		model.Invocation = model.Invocation.WithDefaults(DefaultInvocationPolicy())
+		if err := model.Invocation.Validate(); err != nil {
+			return nil, fmt.Errorf("model %q policy: %w", model.ID, err)
+		}
 		if err := validateModel(model); err != nil {
 			return nil, err
 		}
@@ -64,6 +68,10 @@ func Compile(doc Document) (*Snapshot, error) {
 		return nil, err
 	}
 	for _, deployment := range doc.Deployments {
+		deployment.Circuit = deployment.Circuit.WithDefaults(DefaultCircuitPolicy())
+		if err := deployment.Circuit.Validate(); err != nil {
+			return nil, fmt.Errorf("deployment %q circuit: %w", deployment.ID, err)
+		}
 		if deployment.RequestTimeout == 0 {
 			deployment.RequestTimeout = 120 * time.Second
 		}

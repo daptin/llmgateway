@@ -356,6 +356,7 @@ func TestCacheMissesAreCoalescedAcrossConcurrentRequests(t *testing.T) {
 
 func TestCacheFillWaitIsBoundedAndFallsBackToProvider(t *testing.T) {
 	document := testDocument()
+	document.Models[0].Invocation.CacheFillWait = 50 * time.Millisecond
 	document.Models[0].Capabilities = map[string]bool{"exact_cache": true}
 	provider := &blockingCacheAdapter{started: make(chan int, 2), release: make(chan struct{})}
 	registry := adapter.NewRegistry()
@@ -368,7 +369,7 @@ func TestCacheFillWaitIsBoundedAndFallsBackToProvider(t *testing.T) {
 		Catalog: testkit.NewCatalogSource(document), Adapters: registry, Authorizer: testkit.AllowAuthorizer{}, Metering: testkit.NewMeteringRecorder(),
 		Counters: testkit.NewCounterStore(time.Now), Cache: testkit.NewResponseCache(time.Now), Guardrails: guardrail.NewRegistry(),
 		Telemetry: llmgateway.DiscardTelemetrySink{}, Selector: testkit.NewSelector(0), Clock: llmgateway.SystemClock{},
-	}, llmgateway.Options{CacheFillWait: 50 * time.Millisecond})
+	}, llmgateway.Options{CacheFillWait: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

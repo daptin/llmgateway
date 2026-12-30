@@ -29,6 +29,7 @@ type Provider struct {
 }
 
 type Model struct {
+	Invocation                 InvocationPolicy
 	ID                         contract.ID
 	Name                       string
 	Operations                 []contract.Operation
@@ -42,6 +43,7 @@ type Model struct {
 }
 
 type Deployment struct {
+	Circuit        CircuitPolicy
 	ID             contract.ID
 	Name           string
 	ModelID        contract.ID

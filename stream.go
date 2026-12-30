@@ -14,6 +14,7 @@ import (
 )
 
 type GatewayStream struct {
+	context       context.Context
 	captured      []contract.StreamEvent
 	capturedBytes int
 	streamBytes   int
@@ -43,22 +44,33 @@ type GatewayStream struct {
 type EventStream = contract.EventStream
 
 func (e *Engine) Stream(ctx context.Context, principal contract.Principal, request contract.Request) (EventStream, error) {
-	ctx, cancelRequest := context.WithTimeout(ctx, e.requestTimeout)
 	if !e.beginRequest() {
-		cancelRequest()
 		return nil, ErrDraining
 	}
 	released := false
 	defer func() {
 		if !released {
-			cancelRequest()
 			e.endRequest()
 		}
 	}()
 	if !request.Stream {
 		return nil, publicError(contract.ErrorInvalidRequest, "invalid streaming request", 400, false, nil)
 	}
-	prepared, err := e.prepare(ctx, principal, request)
+	prepared, err := e.resolveModel(request)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancelRequest := context.WithTimeout(ctx, prepared.model.Invocation.RequestTimeout)
+	defer func() {
+		if !released {
+			cancelRequest()
+		}
+	}()
+	prepared, err = e.resolve(ctx, principal, prepared)
+	if err != nil {
+		return nil, err
+	}
+	prepared, err = e.admit(ctx, principal, prepared)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +139,7 @@ func (e *Engine) Stream(ctx context.Context, principal contract.Principal, reque
 				}
 				return nil, normalized
 			}
-			if waitErr := e.waitForRetry(ctx, index, normalized); waitErr != nil {
+			if waitErr := e.waitForRetry(ctx, prepared.model.Invocation, index, normalized); waitErr != nil {
 				if settleErr := settleRetryInterruption(waitErr); settleErr != nil {
 					return nil, settleErr
 				}
@@ -156,7 +168,7 @@ func (e *Engine) Stream(ctx context.Context, principal contract.Principal, reque
 				}
 				return nil, normalized
 			}
-			if waitErr := e.waitForRetry(ctx, index, normalized); waitErr != nil {
+			if waitErr := e.waitForRetry(ctx, prepared.model.Invocation, index, normalized); waitErr != nil {
 				if settleErr := settleRetryInterruption(waitErr); settleErr != nil {
 					return nil, settleErr
 				}
@@ -164,7 +176,7 @@ func (e *Engine) Stream(ctx context.Context, principal contract.Principal, reque
 			}
 			continue
 		}
-		first, preambleUsage, firstErr := firstSemanticEventWithin(ctx, upstream, e.firstEventTimeout)
+		first, preambleUsage, firstErr := firstSemanticEventWithin(ctx, upstream, prepared.model.Invocation.FirstEventTimeout)
 		if firstErr != nil {
 			_ = closeProviderStream(upstream)
 			normalized := normalizeError(firstErr, contract.ErrorProvider, 502, false)
@@ -186,7 +198,7 @@ func (e *Engine) Stream(ctx context.Context, principal contract.Principal, reque
 				}
 				return nil, normalized
 			}
-			if waitErr := e.waitForRetry(ctx, index, normalized); waitErr != nil {
+			if waitErr := e.waitForRetry(ctx, prepared.model.Invocation, index, normalized); waitErr != nil {
 				if settleErr := settleRetryInterruption(waitErr); settleErr != nil {
 					return nil, settleErr
 				}
@@ -196,11 +208,12 @@ func (e *Engine) Stream(ctx context.Context, principal contract.Principal, reque
 		}
 		firstAt := e.clock.Now()
 		stream := &GatewayStream{
-			engine: e, prepared: prepared, route: routeAttempt, upstream: upstream, first: &first,
+			context: ctx,
+			engine:  e, prepared: prepared, route: routeAttempt, upstream: upstream, first: &first,
 			attempts: attempts, attemptIndex: attemptNumber, attemptStart: started, firstByteAt: firstAt,
 			reservedUsage: prepared.attemptExposure[index],
 			lease:         lease, done: e.endRequest, cancel: cancelRequest,
-			idleTimeout: e.streamIdleTimeout,
+			idleTimeout: prepared.model.Invocation.StreamIdleTimeout,
 		}
 		stream.observeUsage(preambleUsage)
 		stream.observeUsage(first.Usage)
@@ -220,35 +233,29 @@ func (s *GatewayStream) Next(ctx context.Context) (contract.StreamEvent, error) 
 	if s.terminal {
 		return contract.StreamEvent{}, io.EOF
 	}
-	if s.first != nil {
-		event := *s.first
-		s.first = nil
-		if guardrailErr := s.engine.checkStream(ctx, s.prepared, event); guardrailErr != nil {
-			normalized := normalizeError(guardrailErr, contract.ErrorPermission, 400, false)
-			if finishErr := s.finishLocked(ctx, "rejected", normalized.HTTPStatus, normalized.Code, false); finishErr != nil {
-				return contract.StreamEvent{}, finishErr
-			}
-			return contract.StreamEvent{}, normalized
-		}
-		s.committed = true
-		event.OutputCommitted = true
-		if err := s.storeResponseEvent(ctx, &event); err != nil {
-			normalized := normalizeError(err, contract.ErrorUnavailable, 503, false)
-			if finishErr := s.finishLocked(ctx, "failed", normalized.HTTPStatus, normalized.Code, false); finishErr != nil {
-				return contract.StreamEvent{}, finishErr
-			}
-			return contract.StreamEvent{}, normalized
-		}
-		s.captureEvent(event)
-		if event.Terminal {
-			if err := s.finishLocked(ctx, "succeeded", 200, "", false); err != nil {
-				return contract.StreamEvent{}, err
-			}
-		}
-		return event, nil
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.context, cancel)
+	defer func() { stop(); cancel() }()
+	first := s.first != nil
+	var event contract.StreamEvent
+	err := s.context.Err()
+	if err == nil {
+		err = ctx.Err()
 	}
-	event, err := nextProviderEventWithin(ctx, s.upstream, s.idleTimeout, "upstream stream became idle")
-	s.observeUsage(event.Usage)
+	if err == nil {
+		if first {
+			event = *s.first
+			s.first = nil
+		} else {
+			event, err = nextProviderEventWithin(ctx, s.upstream, s.idleTimeout, "upstream stream became idle")
+			s.observeUsage(event.Usage)
+		}
+	}
+	// A stream's invocation deadline remains authoritative when Next receives
+	// a different caller context. Preserve deadline versus cancellation status.
+	if requestErr := s.context.Err(); requestErr != nil {
+		err = requestErr
+	}
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			normalized := publicError(contract.ErrorProvider, "upstream stream ended unexpectedly", 502, false, io.ErrUnexpectedEOF)
@@ -275,6 +282,9 @@ func (s *GatewayStream) Next(ctx context.Context) (contract.StreamEvent, error) 
 			return contract.StreamEvent{}, finishErr
 		}
 		return contract.StreamEvent{}, normalized
+	}
+	if first {
+		s.committed = true
 	}
 	event.OutputCommitted = s.committed
 	if err := s.storeResponseEvent(ctx, &event); err != nil {

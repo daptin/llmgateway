@@ -235,7 +235,9 @@ func decodeResponse(operation contract.Operation, payload []byte) (contract.Resp
 				if err := json.Unmarshal(content, &text); err != nil {
 					return contract.Response{}, providerFailure("upstream returned unsupported chat content", err)
 				}
-				message.Content = []contract.ContentPart{{Type: "text", Text: text}}
+				if text != "" || message.Role != "assistant" || len(choice.Message.ToolCalls) == 0 {
+					message.Content = []contract.ContentPart{{Type: "text", Text: text}}
+				}
 			}
 			for _, call := range choice.Message.ToolCalls {
 				if len(call.ExtraContent) > 0 && !contract.ValidJSONObject(call.ExtraContent) {

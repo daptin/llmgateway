@@ -7,6 +7,7 @@ import (
 	"time"
 
 	exactcache "github.com/daptin/llmgateway/cache"
+	"github.com/daptin/llmgateway/catalog"
 	"github.com/daptin/llmgateway/contract"
 )
 
@@ -28,13 +29,13 @@ func (e *Engine) lookupCache(ctx context.Context, principal contract.Principal, 
 		e.recordCache(ctx, prepared.request, "key_error")
 		return "", contract.Response{}, false
 	}
-	response, found, status := e.readCache(ctx, key, prepared.request.Operation)
+	response, found, status := e.readCache(ctx, key, prepared.request.Operation, prepared.model.Invocation)
 	e.recordCache(ctx, prepared.request, status)
 	return key, response, found
 }
 
-func (e *Engine) readCache(ctx context.Context, key string, operation contract.Operation) (contract.Response, bool, string) {
-	cacheCtx, cancel := context.WithTimeout(ctx, e.cacheTimeout)
+func (e *Engine) readCache(ctx context.Context, key string, operation contract.Operation, policy catalog.InvocationPolicy) (contract.Response, bool, string) {
+	cacheCtx, cancel := context.WithTimeout(ctx, policy.CacheTimeout)
 	defer cancel()
 	payload, found, err := e.cache.Get(cacheCtx, key)
 	if err != nil {
@@ -43,7 +44,7 @@ func (e *Engine) readCache(ctx context.Context, key string, operation contract.O
 	if !found {
 		return contract.Response{}, false, "miss"
 	}
-	if len(payload) > e.maxCacheEntryBytes {
+	if len(payload) > policy.MaxCacheEntryBytes {
 		_ = e.cache.Delete(cacheCtx, key)
 		return contract.Response{}, false, "invalid"
 	}
@@ -55,9 +56,10 @@ func (e *Engine) readCache(ctx context.Context, key string, operation contract.O
 	return response, true, "hit"
 }
 
-func (e *Engine) coordinateCacheFill(ctx context.Context, request contract.Request, key string) (contract.Response, bool, string) {
+func (e *Engine) coordinateCacheFill(ctx context.Context, prepared preparedRequest, key string) (contract.Response, bool, string) {
+	request, policy := prepared.request, prepared.model.Invocation
 	leaseKey := "llmgateway:cache-fill:" + key
-	lease, err := e.counters.Acquire(ctx, leaseKey, 1, e.requestTimeout)
+	lease, err := e.counters.Acquire(ctx, leaseKey, 1, policy.RequestTimeout)
 	if err == nil {
 		e.recordCache(ctx, request, "fill_owner")
 		return contract.Response{}, false, lease
@@ -67,7 +69,9 @@ func (e *Engine) coordinateCacheFill(ctx context.Context, request contract.Reque
 		return contract.Response{}, false, ""
 	}
 	e.recordCache(ctx, request, "fill_wait")
-	deadline := e.clock.Now().Add(e.cacheFillWait)
+	waitCtx, cancel := context.WithTimeout(ctx, policy.CacheFillWait)
+	defer cancel()
+	deadline := e.clock.Now().Add(policy.CacheFillWait)
 	for {
 		remaining := deadline.Sub(e.clock.Now())
 		if remaining <= 0 {
@@ -80,12 +84,12 @@ func (e *Engine) coordinateCacheFill(ctx context.Context, request contract.Reque
 		}
 		timer := e.clock.NewTimer(delay)
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
 			timer.Stop()
 			return contract.Response{}, false, ""
 		case <-timer.C():
 		}
-		response, found, status := e.readCache(ctx, key, request.Operation)
+		response, found, status := e.readCache(waitCtx, key, request.Operation, policy)
 		if found {
 			e.recordCache(ctx, request, "coalesced_hit")
 			return response, true, ""
@@ -94,7 +98,7 @@ func (e *Engine) coordinateCacheFill(ctx context.Context, request contract.Reque
 			e.recordCache(ctx, request, "fill_coordination_error")
 			return contract.Response{}, false, ""
 		}
-		lease, err = e.counters.Acquire(ctx, leaseKey, 1, e.requestTimeout)
+		lease, err = e.counters.Acquire(waitCtx, leaseKey, 1, policy.RequestTimeout)
 		if err == nil {
 			e.recordCache(ctx, request, "fill_owner")
 			return contract.Response{}, false, lease
@@ -112,18 +116,19 @@ func (e *Engine) releaseCacheFill(ctx context.Context, lease string) {
 	_ = e.counters.Release(releaseCtx, lease)
 }
 
-func (e *Engine) storeCache(ctx context.Context, key string, response contract.Response) {
+func (e *Engine) storeCache(ctx context.Context, prepared preparedRequest, key string, response contract.Response) {
+	policy := prepared.model.Invocation
 	if key == "" {
 		return
 	}
 	payload, err := json.Marshal(response)
-	if err != nil || len(payload) > e.maxCacheEntryBytes {
+	if err != nil || len(payload) > policy.MaxCacheEntryBytes {
 		e.recordCache(ctx, contract.Request{ID: response.RequestID}, "store_skipped")
 		return
 	}
-	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.cacheTimeout)
+	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policy.CacheTimeout)
 	defer cancel()
-	if err := e.cache.Set(cacheCtx, key, payload, e.cacheTTL); err != nil {
+	if err := e.cache.Set(cacheCtx, key, payload, policy.CacheTTL); err != nil {
 		e.recordCache(ctx, contract.Request{ID: response.RequestID}, "set_error")
 	}
 }

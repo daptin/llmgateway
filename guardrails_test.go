@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -205,5 +209,105 @@ func TestGuardrailPanicObeysConfiguredFailureMode(t *testing.T) {
 				t.Fatalf("open/audit result err=%v state=%s attempts=%d", err, metering.State(requestID), len(provider.Attempts()))
 			}
 		})
+	}
+}
+
+func TestCompositeEnforcementFailureModesAndTelemetry(t *testing.T) {
+	source := testkit.NewCatalogSource(guardedDocument("input"))
+	registry := guardrail.NewRegistry()
+	for kind, factory := range map[string]guardrail.Factory{"phrase": guardrail.PhraseFactory{}, "http": guardrail.HTTPFactory{}, "composite": guardrail.CompositeFactory{Registry: registry}} {
+		if err := registry.Register(kind, factory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var policyCalls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		policyCalls.Add(1)
+		if strings.Contains(r.URL.Path, "slow") {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, `invalid`)
+	}))
+	defer server.Close()
+	provider := testkit.NewFaultAdapter(adapter.Capabilities{Operations: map[contract.Operation]bool{contract.OperationChat: true}}, testkit.AdapterStep{Response: contract.Response{Chat: &contract.ChatResponse{ID: "open"}}}, testkit.AdapterStep{Response: contract.Response{Chat: &contract.ChatResponse{ID: "audit"}}}, testkit.AdapterStep{Response: contract.Response{Chat: &contract.ChatResponse{ID: "ordinary"}}})
+	adapters := adapter.NewRegistry()
+	if err := adapters.Register("test", adapter.FactoryFunc(func(context.Context, catalog.Provider, adapter.Secret) (adapter.Adapter, error) { return provider, nil })); err != nil {
+		t.Fatal(err)
+	}
+	clock := testkit.NewAutoClock(time.Now())
+	store := testkit.NewMeteringRecorder()
+	telemetry := &captureTelemetry{}
+	engine, err := llmgateway.New(llmgateway.Dependencies{Catalog: source, Adapters: adapters, Authorizer: testkit.AllowAuthorizer{}, Metering: store, Counters: testkit.NewCounterStore(clock.Now), Cache: llmgateway.DisabledResponseCache{}, Guardrails: registry, Telemetry: telemetry, Selector: testkit.NewSelector(0), Clock: clock}, llmgateway.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, tc := range []struct {
+		name, mode, path string
+		audit, allowed   bool
+	}{{"closed", "closed", "", false, false}, {"open", "open", "", false, true}, {"audit", "closed", "", true, true}, {"timeout", "closed", "/slow", false, false}} {
+		doc := guardedDocument("input")
+		doc.Revision = uint64(index + 1)
+		doc.Guardrails[0].Kind = "composite"
+		doc.Guardrails[0].FailMode = tc.mode
+		doc.Guardrails[0].AuditOnly = tc.audit
+		doc.Guardrails[0].Timeout = 20 * time.Millisecond
+		doc.Guardrails[0].Config = json.RawMessage(fmt.Sprintf(`{"any":[{"kind":"http","config":{"endpoint":%q,"allow_insecure":true,"allow_private_network":true}},{"kind":"phrase","config":{"mode":"allow","patterns":["hello"]}}]}`, server.URL+tc.path))
+		source.Set(doc)
+		if err := engine.Reload(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		before := len(provider.Attempts())
+		_, err := engine.Invoke(context.Background(), contract.Principal{}, chatRequest(tc.name, false))
+		if (err == nil) != tc.allowed || (!tc.allowed && (len(provider.Attempts()) != before || store.State(contract.ID(tc.name)) != "")) {
+			t.Fatalf("%s: %v calls=%v", tc.name, err, provider.Attempts())
+		}
+	}
+	doc := guardedDocument("input")
+	doc.Revision = 5
+	doc.Guardrails[0].Kind = "composite"
+	doc.Guardrails[0].FailMode = "open"
+	doc.Guardrails[0].Config = json.RawMessage(`{"any":[{"kind":"phrase","config":{"mode":"allow","patterns":["A"],"case_sensitive":true}},{"kind":"phrase","config":{"mode":"deny","patterns":["X"],"case_sensitive":true}}]}`)
+	source.Set(doc)
+	if err := engine.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	request := chatRequest("ordinary-deny", false)
+	request.Chat.Messages[0].Content[0].Text = "X"
+	if _, err := engine.Invoke(context.Background(), contract.Principal{}, request); err == nil {
+		t.Fatal("fail-open changed ordinary Boolean denial")
+	}
+	request.ID = "ordinary-allow"
+	request.Chat.Messages[0].Content[0].Text = "A X"
+	if _, err := engine.Invoke(context.Background(), contract.Principal{}, request); err != nil {
+		t.Fatal(err)
+	}
+	doc.Revision = 6
+	doc.Guardrails[0].Phase = "output"
+	source.Set(doc)
+	if err := engine.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := len(provider.Attempts())
+	if _, err := engine.Stream(context.Background(), contract.Principal{}, chatRequest("composite-stream", true)); err == nil || len(provider.Attempts()) != before || store.State("composite-stream") != "" {
+		t.Fatal("composite output streaming reached admission/provider")
+	}
+	if policyCalls.Load() != 4 {
+		t.Fatalf("short-circuit/error policy calls=%d", policyCalls.Load())
+	}
+	for _, event := range telemetry.snapshot() {
+		if event.Name == "guardrail" {
+			for key, value := range event.Attributes {
+				if key == "text" || strings.Contains(value, "hello") || strings.Contains(value, server.URL) {
+					t.Fatalf("policy content leaked to telemetry: %+v", event)
+				}
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := engine.Drain(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

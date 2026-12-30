@@ -150,6 +150,6 @@ func (e *Engine) recordHealthFailure(ctx context.Context, deployment catalog.Dep
 	ttl := deployment.HealthCheck.Interval * time.Duration(deployment.HealthCheck.FailureThreshold+1)
 	failures, err := e.counters.Add(settleCtx, prefix+"health_failures", 1, ttl)
 	if err == nil && failures >= deployment.HealthCheck.FailureThreshold {
-		_, _ = e.counters.Add(settleCtx, prefix+"circuit_cooldown", 1, e.circuitCooldown)
+		_, _ = e.counters.Add(settleCtx, prefix+"circuit_cooldown", 1, deployment.Circuit.Cooldown)
 	}
 }

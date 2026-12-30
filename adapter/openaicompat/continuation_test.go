@@ -15,59 +15,66 @@ import (
 )
 
 func TestToolContinuationSurvivesAdapterAndStoredHistory(t *testing.T) {
-	extra := json.RawMessage(`{"google":{"thought_signature":"opaque+/=\n\"state"},"provider_extension":{"value":7}}`)
-	var expected interface{}
-	if err := json.Unmarshal(extra, &expected); err != nil {
-		t.Fatal(err)
-	}
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		w.Header().Set("Content-Type", "application/json")
-		if requests == 1 {
-			fmt.Fprintf(w, `{"id":"first","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"signed","type":"function","function":{"name":"inspect","arguments":"{}"},"extra_content":%s},{"id":"unsigned","type":"function","function":{"name":"inspect","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, extra)
-			return
-		}
-		var body map[string]interface{}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-			w.WriteHeader(400)
-			return
-		}
-		calls := body["messages"].([]interface{})[1].(map[string]interface{})["tool_calls"].([]interface{})
-		if got := calls[0].(map[string]interface{})["extra_content"]; !reflect.DeepEqual(got, expected) {
-			t.Errorf("continuation changed: got %v want %v", got, expected)
-		}
-		if _, ok := calls[1].(map[string]interface{})["extra_content"]; ok {
-			t.Error("metadata leaked onto an unsigned parallel call")
-		}
-		io.WriteString(w, `{"id":"second","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
-	}))
-	defer server.Close()
-	adapter := buildAdapter(t, server, `{}`, Factory{})
-	initial := contract.Message{Role: "user", Content: []contract.ContentPart{{Type: "text", Text: "inspect"}}}
-	request := contract.Request{Operation: contract.OperationChat, Chat: &contract.ChatRequest{Messages: []contract.Message{initial}, N: 1, MaxCompletionTokens: 64}}
-	result, err := adapter.Invoke(context.Background(), deployment(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Use the same canonical JSON boundary as hosts persisting a conversation.
-	saved, err := json.Marshal(result.Chat.Choices[0].Message)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var restored contract.Message
-	if err = json.Unmarshal(saved, &restored); err != nil {
-		t.Fatal(err)
-	}
-	request.Chat.Messages = append(request.Chat.Messages, restored,
-		contract.Message{Role: "tool", ToolCallID: "signed", Content: []contract.ContentPart{{Type: "text", Text: "{}"}}},
-		contract.Message{Role: "tool", ToolCallID: "unsigned", Content: []contract.ContentPart{{Type: "text", Text: "{}"}}})
-	if _, err = adapter.Invoke(context.Background(), deployment(), request); err != nil {
-		t.Fatal(err)
-	}
-	if requests != 2 {
-		t.Fatalf("requests = %d", requests)
+	for _, content := range []string{`null`, `""`} {
+		t.Run(content, func(t *testing.T) {
+			extra := json.RawMessage(`{"google":{"thought_signature":"opaque+/=\n\"state"},"provider_extension":{"value":7}}`)
+			var expected interface{}
+			if err := json.Unmarshal(extra, &expected); err != nil {
+				t.Fatal(err)
+			}
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				w.Header().Set("Content-Type", "application/json")
+				if requests == 1 {
+					fmt.Fprintf(w, `{"id":"first","choices":[{"index":0,"message":{"role":"assistant","content":%s,"tool_calls":[{"id":"signed","type":"function","function":{"name":"inspect","arguments":"{}"},"extra_content":%s},{"id":"unsigned","type":"function","function":{"name":"inspect","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, content, extra)
+					return
+				}
+				var body map[string]interface{}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					w.WriteHeader(400)
+					return
+				}
+				calls := body["messages"].([]interface{})[1].(map[string]interface{})["tool_calls"].([]interface{})
+				if got := calls[0].(map[string]interface{})["extra_content"]; !reflect.DeepEqual(got, expected) {
+					t.Errorf("continuation changed: got %v want %v", got, expected)
+				}
+				if _, ok := calls[1].(map[string]interface{})["extra_content"]; ok {
+					t.Error("metadata leaked onto an unsigned parallel call")
+				}
+				io.WriteString(w, `{"id":"second","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
+			}))
+			defer server.Close()
+			adapter := buildAdapter(t, server, `{}`, Factory{})
+			initial := contract.Message{Role: "user", Content: []contract.ContentPart{{Type: "text", Text: "inspect"}}}
+			request := contract.Request{ID: "continuation", PublicModel: "public", Operation: contract.OperationChat, Chat: &contract.ChatRequest{Messages: []contract.Message{initial}, N: 1, MaxCompletionTokens: 64}}
+			result, err := adapter.Invoke(context.Background(), deployment(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Use the same canonical JSON boundary as hosts persisting a conversation.
+			saved, err := json.Marshal(result.Chat.Choices[0].Message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored contract.Message
+			if err = json.Unmarshal(saved, &restored); err != nil {
+				t.Fatal(err)
+			}
+			request.Chat.Messages = append(request.Chat.Messages, restored,
+				contract.Message{Role: "tool", ToolCallID: "signed", Content: []contract.ContentPart{{Type: "text", Text: "{}"}}},
+				contract.Message{Role: "tool", ToolCallID: "unsigned", Content: []contract.ContentPart{{Type: "text", Text: "{}"}}})
+			if err := request.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = adapter.Invoke(context.Background(), deployment(), request); err != nil {
+				t.Fatal(err)
+			}
+			if requests != 2 {
+				t.Fatalf("requests = %d", requests)
+			}
+		})
 	}
 }
 
@@ -113,5 +120,18 @@ func TestProviderContinuationMustBeAnObject(t *testing.T) {
 				t.Fatal("accepted malformed streaming provider continuation")
 			}
 		})
+	}
+}
+
+func TestEmptyAssistantWithoutToolCallsStillFailsValidation(t *testing.T) {
+	for _, content := range []string{`null`, `""`} {
+		result, err := decodeResponse(contract.OperationChat, []byte(fmt.Sprintf(`{"id":"empty","choices":[{"index":0,"message":{"role":"assistant","content":%s}}]}`, content)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := contract.Request{ID: "empty", PublicModel: "public", Operation: contract.OperationChat, Chat: &contract.ChatRequest{Messages: []contract.Message{result.Chat.Choices[0].Message}, N: 1}}
+		if err := request.Validate(); err == nil {
+			t.Fatal("empty message accepted")
+		}
 	}
 }

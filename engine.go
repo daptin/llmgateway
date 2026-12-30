@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -99,21 +100,10 @@ type Engine struct {
 	telemetry              TelemetrySink
 	selector               Selector
 	clock                  Clock
-	maxAttempts            int
+	policy                 catalog.InvocationPolicy
+	circuit                catalog.CircuitPolicy
 	defaultMaxOutputTokens int64
 	finalizationTimeout    time.Duration
-	baseRetryDelay         time.Duration
-	maxRetryDelay          time.Duration
-	circuitFailures        int64
-	circuitWindow          time.Duration
-	circuitCooldown        time.Duration
-	cacheTTL               time.Duration
-	cacheTimeout           time.Duration
-	cacheFillWait          time.Duration
-	maxCacheEntryBytes     int
-	firstEventTimeout      time.Duration
-	streamIdleTimeout      time.Duration
-	requestTimeout         time.Duration
 	healthProbeWorkers     int
 	healthMu               sync.Mutex
 	healthLast             map[contract.ID]time.Time
@@ -138,8 +128,15 @@ func New(dependencies Dependencies, options Options) (*Engine, error) {
 	if dependencies.Adapters == nil || dependencies.Authorizer == nil || dependencies.Metering == nil || dependencies.Counters == nil || dependencies.Cache == nil || dependencies.Guardrails == nil || dependencies.Telemetry == nil || dependencies.Selector == nil || dependencies.Clock == nil {
 		return nil, errors.New("adapters, authorizer, metering, counters, cache, guardrails, telemetry, selector, and clock are required")
 	}
-	if options.MaxAttempts == 0 {
-		options.MaxAttempts = 3
+	policy := catalog.InvocationPolicy{MaxAttempts: options.MaxAttempts, BaseRetryDelay: options.BaseRetryDelay, MaxRetryDelay: options.MaxRetryDelay,
+		RequestTimeout: options.RequestTimeout, FirstEventTimeout: options.FirstEventTimeout, StreamIdleTimeout: options.StreamIdleTimeout,
+		CacheTTL: options.CacheTTL, CacheTimeout: options.CacheTimeout, CacheFillWait: options.CacheFillWait, MaxCacheEntryBytes: options.MaxCacheEntryBytes}.WithDefaults(catalog.DefaultInvocationPolicy())
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+	circuit := (catalog.CircuitPolicy{Failures: options.CircuitFailures, Window: options.CircuitWindow, Cooldown: options.CircuitCooldown}).WithDefaults(catalog.DefaultCircuitPolicy())
+	if err := circuit.Validate(); err != nil {
+		return nil, err
 	}
 	if options.DefaultMaxOutputTokens == 0 {
 		options.DefaultMaxOutputTokens = 4096
@@ -147,65 +144,11 @@ func New(dependencies Dependencies, options Options) (*Engine, error) {
 	if options.DefaultMaxOutputTokens < 1 {
 		return nil, errors.New("default maximum output tokens must be positive")
 	}
-	if options.MaxAttempts < 1 || options.MaxAttempts > 12 {
-		return nil, errors.New("max attempts must be between 1 and 12")
-	}
 	if options.FinalizationTimeout == 0 {
 		options.FinalizationTimeout = 5 * time.Second
 	}
 	if options.FinalizationTimeout < 0 {
 		return nil, errors.New("finalization timeout must be positive")
-	}
-	if options.BaseRetryDelay == 0 {
-		options.BaseRetryDelay = 100 * time.Millisecond
-	}
-	if options.MaxRetryDelay == 0 {
-		options.MaxRetryDelay = 2 * time.Second
-	}
-	if options.BaseRetryDelay < 0 || options.MaxRetryDelay < options.BaseRetryDelay {
-		return nil, errors.New("retry delays must be positive and ordered")
-	}
-	if options.CircuitFailures == 0 {
-		options.CircuitFailures = 5
-	}
-	if options.CircuitWindow == 0 {
-		options.CircuitWindow = 30 * time.Second
-	}
-	if options.CircuitCooldown == 0 {
-		options.CircuitCooldown = 15 * time.Second
-	}
-	if options.CircuitFailures < 1 || options.CircuitWindow < options.CircuitCooldown || options.CircuitCooldown < time.Second {
-		return nil, errors.New("circuit settings must be positive and the failure window must cover cooldown")
-	}
-	if options.CacheTTL == 0 {
-		options.CacheTTL = 5 * time.Minute
-	}
-	if options.MaxCacheEntryBytes == 0 {
-		options.MaxCacheEntryBytes = 8 << 20
-	}
-	if options.CacheTimeout == 0 {
-		options.CacheTimeout = 250 * time.Millisecond
-	}
-	if options.CacheFillWait == 0 {
-		options.CacheFillWait = 5 * time.Second
-	}
-	if options.CacheTTL < 0 || options.CacheTimeout < 1 || options.CacheFillWait < 1 || options.MaxCacheEntryBytes < 1 {
-		return nil, errors.New("cache TTL, timeouts, and entry bound must be positive")
-	}
-	if options.FirstEventTimeout == 0 {
-		options.FirstEventTimeout = 30 * time.Second
-	}
-	if options.StreamIdleTimeout == 0 {
-		options.StreamIdleTimeout = 60 * time.Second
-	}
-	if options.FirstEventTimeout < time.Millisecond || options.StreamIdleTimeout < time.Millisecond {
-		return nil, errors.New("stream first-event and idle timeouts must be positive")
-	}
-	if options.RequestTimeout == 0 {
-		options.RequestTimeout = 120 * time.Second
-	}
-	if options.RequestTimeout < time.Millisecond {
-		return nil, errors.New("request timeout must be positive")
 	}
 	if options.HealthProbeWorkers == 0 {
 		options.HealthProbeWorkers = 8
@@ -222,12 +165,7 @@ func New(dependencies Dependencies, options Options) (*Engine, error) {
 		authorizer: dependencies.Authorizer, metering: dependencies.Metering, counters: dependencies.Counters, cache: dependencies.Cache,
 		responses:  dependencies.Responses,
 		guardrails: dependencies.Guardrails, telemetry: dependencies.Telemetry, selector: dependencies.Selector,
-		clock: dependencies.Clock, maxAttempts: options.MaxAttempts, defaultMaxOutputTokens: options.DefaultMaxOutputTokens, finalizationTimeout: options.FinalizationTimeout,
-		baseRetryDelay: options.BaseRetryDelay, maxRetryDelay: options.MaxRetryDelay,
-		circuitFailures: options.CircuitFailures, circuitWindow: options.CircuitWindow, circuitCooldown: options.CircuitCooldown,
-		cacheTTL: options.CacheTTL, cacheTimeout: options.CacheTimeout, cacheFillWait: options.CacheFillWait, maxCacheEntryBytes: options.MaxCacheEntryBytes,
-		firstEventTimeout: options.FirstEventTimeout, streamIdleTimeout: options.StreamIdleTimeout,
-		requestTimeout:     options.RequestTimeout,
+		clock: dependencies.Clock, policy: policy, circuit: circuit, defaultMaxOutputTokens: options.DefaultMaxOutputTokens, finalizationTimeout: options.FinalizationTimeout,
 		healthProbeWorkers: options.HealthProbeWorkers, healthLast: make(map[contract.ID]time.Time), healthActive: make(map[contract.ID]bool),
 		drained: drained,
 	}, nil
@@ -249,6 +187,14 @@ func (e *Engine) Reload(ctx context.Context) error {
 			e.recordReloadFailure(0, "load")
 		}
 		return err
+	}
+	document.Models = slices.Clone(document.Models)
+	document.Deployments = slices.Clone(document.Deployments)
+	for i := range document.Models {
+		document.Models[i].Invocation = document.Models[i].Invocation.WithDefaults(e.policy)
+	}
+	for i := range document.Deployments {
+		document.Deployments[i].Circuit = document.Deployments[i].Circuit.WithDefaults(e.circuit)
 	}
 	compiled, err := catalog.Compile(document)
 	if err != nil {
@@ -487,8 +433,6 @@ func (e *Engine) Drain(ctx context.Context) error {
 }
 
 func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, request contract.Request) (contract.Response, error) {
-	ctx, cancelRequest := context.WithTimeout(ctx, e.requestTimeout)
-	defer cancelRequest()
 	if !e.beginRequest() {
 		return contract.Response{}, ErrDraining
 	}
@@ -496,14 +440,20 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 	if request.Stream {
 		return contract.Response{}, publicError(contract.ErrorInvalidRequest, "invalid non-streaming request", 400, false, nil)
 	}
-	prepared, err := e.resolve(ctx, principal, request)
+	prepared, err := e.resolveModel(request)
+	if err != nil {
+		return contract.Response{}, err
+	}
+	ctx, cancelRequest := context.WithTimeout(ctx, prepared.model.Invocation.RequestTimeout)
+	defer cancelRequest()
+	prepared, err = e.resolve(ctx, principal, prepared)
 	if err != nil {
 		return contract.Response{}, err
 	}
 	cacheKey, cached, cacheHit := e.lookupCache(ctx, principal, prepared)
 	cacheFillLease := ""
 	if !cacheHit && cacheKey != "" {
-		cached, cacheHit, cacheFillLease = e.coordinateCacheFill(ctx, prepared.request, cacheKey)
+		cached, cacheHit, cacheFillLease = e.coordinateCacheFill(ctx, prepared, cacheKey)
 		if cacheFillLease != "" {
 			defer e.releaseCacheFill(ctx, cacheFillLease)
 		}
@@ -584,7 +534,7 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 				}
 				return contract.Response{}, normalized
 			}
-			if waitErr := e.waitForRetry(ctx, index, normalized); waitErr != nil {
+			if waitErr := e.waitForRetry(ctx, prepared.model.Invocation, index, normalized); waitErr != nil {
 				if settleErr := settleRetryInterruption(waitErr); settleErr != nil {
 					return contract.Response{}, settleErr
 				}
@@ -618,7 +568,7 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 				}
 				return contract.Response{}, normalized
 			}
-			if waitErr := e.waitForRetry(ctx, index, normalized); waitErr != nil {
+			if waitErr := e.waitForRetry(ctx, prepared.model.Invocation, index, normalized); waitErr != nil {
 				if settleErr := settleRetryInterruption(waitErr); settleErr != nil {
 					return contract.Response{}, settleErr
 				}
@@ -664,7 +614,7 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 		if err := finish(contract.Completion{Token: prepared.token, Response: &response, Status: "succeeded", HTTPStatus: 200, Usage: total, Attempts: attempts, EndedAt: ended}); err != nil {
 			return contract.Response{}, err
 		}
-		e.storeCache(ctx, cacheKey, response)
+		e.storeCache(ctx, prepared, cacheKey, response)
 		return response, nil
 	}
 	return contract.Response{}, publicError(contract.ErrorUnavailable, "no healthy deployment", 503, true, nil)
@@ -685,15 +635,7 @@ type preparedRequest struct {
 	responseID      contract.ID
 }
 
-func (e *Engine) prepare(ctx context.Context, principal contract.Principal, request contract.Request) (preparedRequest, error) {
-	resolved, err := e.resolve(ctx, principal, request)
-	if err != nil {
-		return preparedRequest{}, err
-	}
-	return e.admit(ctx, principal, resolved)
-}
-
-func (e *Engine) resolve(ctx context.Context, principal contract.Principal, request contract.Request) (preparedRequest, error) {
+func (e *Engine) resolveModel(request contract.Request) (preparedRequest, error) {
 	runtime, err := e.currentRuntime()
 	if err != nil {
 		return preparedRequest{}, err
@@ -708,10 +650,15 @@ func (e *Engine) resolve(ctx context.Context, principal contract.Principal, requ
 	if !ok || !model.Enabled {
 		return preparedRequest{}, publicError(contract.ErrorModelNotFound, "model not found", 404, false, nil)
 	}
+	return preparedRequest{runtime: runtime, request: request, model: model}, nil
+}
+
+func (e *Engine) resolve(ctx context.Context, principal contract.Principal, prepared preparedRequest) (preparedRequest, error) {
+	runtime, request, model := prepared.runtime, prepared.request, prepared.model
 	if err := e.resolvePreviousResponse(ctx, principal, &request); err != nil {
 		return preparedRequest{}, err
 	}
-	request, err = runtime.catalog.ApplyDefaults(model.ID, request, e.defaultMaxOutputTokens)
+	request, err := runtime.catalog.ApplyDefaults(model.ID, request, e.defaultMaxOutputTokens)
 	if err != nil {
 		return preparedRequest{}, publicError(contract.ErrorInternal, "failed to normalize model defaults", 500, false, err)
 	}
@@ -752,8 +699,8 @@ func (e *Engine) admit(ctx context.Context, principal contract.Principal, prepar
 	if err != nil {
 		return preparedRequest{}, publicError(contract.ErrorUnavailable, "no healthy deployment", 503, true, err)
 	}
-	if len(plan.Attempts) > e.maxAttempts {
-		plan.Attempts = plan.Attempts[:e.maxAttempts]
+	if len(plan.Attempts) > prepared.model.Invocation.MaxAttempts {
+		plan.Attempts = plan.Attempts[:prepared.model.Invocation.MaxAttempts]
 	}
 	attemptEstimate := prepared.request.EstimatedUsage
 	if normalizeErr := normalizeTokenTotal(&attemptEstimate); normalizeErr != nil || !attemptEstimate.Valid() {
@@ -937,11 +884,11 @@ func durationMillis(start, end time.Time) int64 {
 	return end.Sub(start).Milliseconds()
 }
 
-func (e *Engine) waitForRetry(ctx context.Context, failureIndex int, failure *contract.Error) error {
-	delay := e.baseRetryDelay
-	for index := 0; index < failureIndex && delay < e.maxRetryDelay; index++ {
-		if delay > e.maxRetryDelay/2 {
-			delay = e.maxRetryDelay
+func (e *Engine) waitForRetry(ctx context.Context, policy catalog.InvocationPolicy, failureIndex int, failure *contract.Error) error {
+	delay := policy.BaseRetryDelay
+	for index := 0; index < failureIndex && delay < policy.MaxRetryDelay; index++ {
+		if delay > policy.MaxRetryDelay/2 {
+			delay = policy.MaxRetryDelay
 			break
 		}
 		delay *= 2
@@ -949,8 +896,8 @@ func (e *Engine) waitForRetry(ctx context.Context, failureIndex int, failure *co
 	if failure.RetryAfter > delay {
 		delay = failure.RetryAfter
 	}
-	if delay > e.maxRetryDelay {
-		delay = e.maxRetryDelay
+	if delay > policy.MaxRetryDelay {
+		delay = policy.MaxRetryDelay
 	}
 	timer := e.clock.NewTimer(delay)
 	defer timer.Stop()

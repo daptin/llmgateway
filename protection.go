@@ -56,8 +56,8 @@ func (e *Engine) beforeAttempt(ctx context.Context, deployment catalog.Deploymen
 	if err != nil {
 		return lease, transientCounterError(err)
 	}
-	if failures >= e.circuitFailures {
-		lease.probe, err = e.counters.Acquire(ctx, prefix+"probe", 1, e.circuitCooldown)
+	if failures >= deployment.Circuit.Failures {
+		lease.probe, err = e.counters.Acquire(ctx, prefix+"probe", 1, deployment.Circuit.Cooldown)
 		if err != nil {
 			if errors.Is(err, ErrCounterLimit) {
 				return attemptLease{}, publicError(contract.ErrorUnavailable, "deployment circuit is half-open", 503, true, err)
@@ -118,22 +118,22 @@ func (e *Engine) afterAttempt(ctx context.Context, deployment catalog.Deployment
 		return
 	}
 	if result.Code == contract.ErrorRateLimit {
-		cooldown := e.circuitCooldown
+		cooldown := deployment.Circuit.Cooldown
 		if result.RetryAfter > cooldown {
 			cooldown = result.RetryAfter
 		}
 		_, _ = e.counters.Add(settleCtx, prefix+"rate_cooldown", 1, cooldown)
 		return
 	}
-	failures, err := e.counters.Add(settleCtx, prefix+"failures", 1, e.circuitWindow)
+	failures, err := e.counters.Add(settleCtx, prefix+"failures", 1, deployment.Circuit.Window)
 	if err != nil {
 		return
 	}
-	cooldown := e.circuitCooldown
+	cooldown := deployment.Circuit.Cooldown
 	if result.RetryAfter > cooldown {
 		cooldown = result.RetryAfter
 	}
-	if failures >= e.circuitFailures {
+	if failures >= deployment.Circuit.Failures {
 		_, _ = e.counters.Add(settleCtx, prefix+"circuit_cooldown", 1, cooldown)
 	}
 }
