@@ -73,3 +73,26 @@ func TestPhraseGuardrailCoversNativeTextCompletionInputOutputAndStream(t *testin
 		t.Fatalf("completion stream decision=%#v err=%v", decision, err)
 	}
 }
+
+func TestDecisionGuardrailsReadDecodedStateAndTypedAnswers(t *testing.T) {
+	checker, err := (PhraseFactory{}).Build(catalog.Guardrail{Config: json.RawMessage(`{"mode":"deny","patterns":["blocked"]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := contract.Request{Operation: contract.OperationDecision, Decision: &contract.DecisionRequest{State: json.RawMessage(`{"text":"b\u006cocked"}`)}}
+	input, err := checker.CheckInput(context.Background(), request)
+	if err != nil || input.Allowed {
+		t.Fatalf("input: %+v %v", input, err)
+	}
+	output, err := checker.CheckOutput(context.Background(), request, contract.Response{Decision: &contract.DecisionResponse{Answers: map[string]contract.DecisionAnswer{"q": {Type: "choice", Choice: "blocked"}}}})
+	if err != nil || output.Allowed {
+		t.Fatalf("output: %+v %v", output, err)
+	}
+	bounds, err := (BoundsFactory{}).Build(catalog.Guardrail{Phase: "input", Config: json.RawMessage(`{"max_output_tokens":10}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bounds.CheckInput(context.Background(), request); err == nil {
+		t.Fatal("silently accepted unsupported output bound")
+	}
+}

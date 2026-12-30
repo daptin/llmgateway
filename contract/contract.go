@@ -26,12 +26,13 @@ const (
 	OperationTranslation     Operation = "audio_translation"
 	OperationSearch          Operation = "search"
 	OperationOCR             Operation = "ocr"
+	OperationDecision        Operation = "decision"
 )
 
 func (o Operation) Valid() bool {
 	switch o {
 	case OperationChat, OperationTextCompletion, OperationResponses, OperationResponseCompact, OperationEmbeddings, OperationImageGeneration, OperationImageEdit, OperationImageVariation, OperationModeration, OperationRerank,
-		OperationAudioSpeech, OperationTranscription, OperationTranslation, OperationSearch, OperationOCR:
+		OperationAudioSpeech, OperationTranscription, OperationTranslation, OperationSearch, OperationOCR, OperationDecision:
 		return true
 	default:
 		return false
@@ -67,6 +68,7 @@ type Request struct {
 	Transcription   *AudioTranscriptionRequest
 	Search          *SearchRequest
 	OCR             *OCRRequest
+	Decision        *DecisionRequest
 	StartedAt       time.Time
 }
 
@@ -84,6 +86,7 @@ type Response struct {
 	Transcription  *AudioTranscriptionResponse
 	Search         *SearchResponse
 	OCR            *OCRResponse
+	Decision       *DecisionResponse
 	Usage          Usage
 }
 

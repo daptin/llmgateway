@@ -64,3 +64,25 @@ func TestExactCacheKeysAreTenantAndRevisionSafe(t *testing.T) {
 		t.Fatal("explicit public cache scope did not share keys")
 	}
 }
+
+func TestDecisionCacheKeyIncludesStateAndQuestionSemantics(t *testing.T) {
+	model := catalog.Model{ID: "m", Capabilities: map[string]bool{"exact_cache": true}}
+	request := contract.Request{Operation: contract.OperationDecision, PublicModel: "model", Decision: &contract.DecisionRequest{State: []byte(`"invoice"`), Questions: map[string]contract.DecisionQuestion{"q": {Type: "noul", Instructions: []byte(`"Review?"`)}}}}
+	if !Eligible(model, request, true) {
+		t.Fatal("decision not cache eligible")
+	}
+	first, err := Key(1, model, contract.Principal{}, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Decision.Questions["q"] = contract.DecisionQuestion{Type: "noul", Instructions: []byte(`"Different question?"`)}
+	second, err := Key(1, model, contract.Principal{}, request)
+	if err != nil || first == second {
+		t.Fatal("question absent from key")
+	}
+	request.Decision.State = []byte(`"other"`)
+	third, err := Key(1, model, contract.Principal{}, request)
+	if err != nil || second == third {
+		t.Fatal("state absent from key")
+	}
+}

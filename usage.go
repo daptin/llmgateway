@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/daptin/llmgateway/accounting"
+	"github.com/daptin/llmgateway/adapter"
 	"github.com/daptin/llmgateway/catalog"
 	"github.com/daptin/llmgateway/contract"
 	"github.com/daptin/llmgateway/internal/routing"
@@ -85,6 +86,16 @@ func applyRequestExposure(request *contract.Request) error {
 	}
 	var output int64
 	switch request.Operation {
+	case contract.OperationDecision:
+		if request.Decision == nil {
+			return errors.New("decision payload is required")
+		}
+		raw, err := json.Marshal(request.Decision)
+		if err != nil {
+			return err
+		}
+		request.EstimatedUsage.InputTokens = max(request.EstimatedUsage.InputTokens, int64(len(raw)))
+		request.EstimatedUsage.Estimated = true
 	case contract.OperationChat:
 		if request.Chat == nil || request.Chat.N < 0 || request.Chat.MaxCompletionTokens < 0 ||
 			(request.Chat.N > 0 && request.Chat.MaxCompletionTokens > math.MaxInt64/int64(request.Chat.N)) {
@@ -108,24 +119,57 @@ func applyRequestExposure(request *contract.Request) error {
 	return normalizeTokenTotal(&request.EstimatedUsage)
 }
 
-func reservationExposure(estimate contract.Usage, attempts []routing.Attempt) (contract.Usage, []contract.Usage, error) {
+func reservationExposure(prepared preparedRequest, attempts []routing.Attempt) (contract.Usage, []contract.Usage, bool, error) {
 	if len(attempts) == 0 {
-		return contract.Usage{}, nil, errors.New("route plan has no attempts")
+		return contract.Usage{}, nil, false, errors.New("route plan has no attempts")
 	}
 	exposure := contract.Usage{Estimated: true}
 	perAttempt := make([]contract.Usage, 0, len(attempts))
+	bounded := textExposureBounded(prepared.request)
+	if prepared.request.Operation == contract.OperationDecision {
+		bounded = true
+	}
 	for _, attempt := range attempts {
+		estimate := prepared.request.EstimatedUsage
+		if prepared.boundedTokens && prepared.request.Operation == contract.OperationDecision {
+			quoter, ok := prepared.runtime.adapters[attempt.Provider.ID].(adapter.UsageQuoter)
+			if !ok {
+				bounded = false
+			} else {
+				type quoteResult struct {
+					usage   contract.Usage
+					bounded bool
+				}
+				quote, err := callExtension("adapter usage quote", func() (quoteResult, error) {
+					usage, bounded, err := quoter.QuoteUsage(attempt.Deployment, prepared.request)
+					return quoteResult{usage, bounded}, err
+				})
+				if err != nil {
+					return contract.Usage{}, nil, false, err
+				}
+				if quote.bounded {
+					estimate = quote.usage
+					if !estimate.Valid() || estimate.InputTokens <= 0 {
+						return contract.Usage{}, nil, false, errors.New("invalid provider usage bound")
+					}
+				} else {
+					bounded = false
+				}
+			}
+		} else if prepared.request.Operation == contract.OperationDecision {
+			bounded = false
+		}
 		usage, err := settledUsage(contract.Usage{}, estimate, attempt.Deployment.Pricing)
 		if err != nil {
-			return contract.Usage{}, nil, err
+			return contract.Usage{}, nil, false, err
 		}
 		perAttempt = append(perAttempt, usage)
 		exposure, err = addUsage(exposure, usage)
 		if err != nil {
-			return contract.Usage{}, nil, err
+			return contract.Usage{}, nil, false, err
 		}
 	}
-	return exposure, perAttempt, nil
+	return exposure, perAttempt, bounded, nil
 }
 
 func aggregateAttemptUsage(attempts []contract.Attempt) (contract.Usage, error) {
@@ -244,4 +288,13 @@ func (prepared preparedRequest) settledUsage(reported contract.Usage, pricing ca
 		}
 	}
 	return settledUsage(reported, prepared.request.EstimatedUsage, pricing)
+}
+
+// Decision deployments can have different provider-contract bounds. Retain the
+// chosen attempt's reservation when its reported token categories are absent.
+func (prepared preparedRequest) settledAttemptUsage(reported contract.Usage, pricing catalog.Pricing, index int) (contract.Usage, error) {
+	if prepared.request.Operation == contract.OperationDecision && prepared.boundedTokens && prepared.exposureBounded {
+		prepared.request.EstimatedUsage = prepared.attemptExposure[index]
+	}
+	return prepared.settledUsage(reported, pricing)
 }

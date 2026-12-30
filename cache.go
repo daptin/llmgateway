@@ -29,12 +29,12 @@ func (e *Engine) lookupCache(ctx context.Context, principal contract.Principal, 
 		e.recordCache(ctx, prepared.request, "key_error")
 		return "", contract.Response{}, false
 	}
-	response, found, status := e.readCache(ctx, key, prepared.request.Operation, prepared.model.Invocation)
+	response, found, status := e.readCache(ctx, key, prepared.request, prepared.model.Invocation)
 	e.recordCache(ctx, prepared.request, status)
 	return key, response, found
 }
 
-func (e *Engine) readCache(ctx context.Context, key string, operation contract.Operation, policy catalog.InvocationPolicy) (contract.Response, bool, string) {
+func (e *Engine) readCache(ctx context.Context, key string, request contract.Request, policy catalog.InvocationPolicy) (contract.Response, bool, string) {
 	cacheCtx, cancel := context.WithTimeout(ctx, policy.CacheTimeout)
 	defer cancel()
 	payload, found, err := e.cache.Get(cacheCtx, key)
@@ -49,7 +49,7 @@ func (e *Engine) readCache(ctx context.Context, key string, operation contract.O
 		return contract.Response{}, false, "invalid"
 	}
 	var response contract.Response
-	if json.Unmarshal(payload, &response) != nil || !validCachedResponse(operation, response) {
+	if json.Unmarshal(payload, &response) != nil || !validCachedResponse(request.Operation, response) || (request.Operation == contract.OperationDecision && request.Decision.ValidateResponse(response.Decision) != nil) {
 		_ = e.cache.Delete(cacheCtx, key)
 		return contract.Response{}, false, "invalid"
 	}
@@ -89,7 +89,7 @@ func (e *Engine) coordinateCacheFill(ctx context.Context, prepared preparedReque
 			return contract.Response{}, false, ""
 		case <-timer.C():
 		}
-		response, found, status := e.readCache(waitCtx, key, request.Operation, policy)
+		response, found, status := e.readCache(waitCtx, key, request, policy)
 		if found {
 			e.recordCache(ctx, request, "coalesced_hit")
 			return response, true, ""
@@ -138,7 +138,7 @@ func validCachedResponse(operation contract.Operation, response contract.Respons
 		return false
 	}
 	payloads := []bool{response.Chat != nil, response.TextCompletion != nil, response.Responses != nil, response.Embeddings != nil,
-		response.Images != nil, response.Moderation != nil, response.Rerank != nil, response.AudioSpeech != nil, response.Transcription != nil, response.Search != nil, response.OCR != nil}
+		response.Images != nil, response.Moderation != nil, response.Rerank != nil, response.AudioSpeech != nil, response.Transcription != nil, response.Search != nil, response.OCR != nil, response.Decision != nil}
 	count := 0
 	for _, present := range payloads {
 		if present {
@@ -149,6 +149,8 @@ func validCachedResponse(operation contract.Operation, response contract.Respons
 		return false
 	}
 	switch operation {
+	case contract.OperationDecision:
+		return response.Decision != nil
 	case contract.OperationChat:
 		return response.Chat != nil
 	case contract.OperationTextCompletion:

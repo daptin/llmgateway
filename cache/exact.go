@@ -30,6 +30,7 @@ type requestMaterial struct {
 	TextCompletion  *contract.TextCompletionRequest
 	Responses       *contract.ResponsesRequest
 	Embeddings      *contract.EmbeddingsRequest
+	Decision        *contract.DecisionRequest
 }
 
 func Eligible(model catalog.Model, request contract.Request, guardrailsStable bool) bool {
@@ -37,6 +38,8 @@ func Eligible(model catalog.Model, request contract.Request, guardrailsStable bo
 		return false
 	}
 	switch request.Operation {
+	case contract.OperationDecision:
+		return request.Decision != nil
 	case contract.OperationEmbeddings:
 		return true
 	case contract.OperationChat:
@@ -56,7 +59,7 @@ func Key(revision uint64, model catalog.Model, principal contract.Principal, req
 	material := keyMaterial{
 		Revision: revision, ModelID: model.ID,
 		Request: requestMaterial{Operation: request.Operation, PublicModel: request.PublicModel, MaxOutputTokens: request.MaxOutputTokens,
-			Chat: request.Chat, TextCompletion: request.TextCompletion, Responses: request.Responses, Embeddings: request.Embeddings},
+			Chat: request.Chat, TextCompletion: request.TextCompletion, Responses: request.Responses, Embeddings: request.Embeddings, Decision: request.Decision},
 	}
 	if !model.Capabilities["public_cache"] {
 		material.Principal = &principalMaterial{KeyID: principal.KeyID, OwnerID: principal.OwnerID, TeamID: principal.TeamID}

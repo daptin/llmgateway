@@ -541,6 +541,12 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 		response, normalized := e.invokeProvider(ctx, prepared.runtime.adapters[routeAttempt.Provider.ID], routeAttempt.Deployment, statelessProviderRequest(prepared.request), lease)
 		ended := e.clock.Now()
 		if normalized != nil {
+			failedUsage := prepared.attemptExposure[index]
+			if prepared.request.Operation == contract.OperationDecision && !tokenUsageEmpty(response.Usage) && response.Usage.Valid() {
+				if settled, settleErr := prepared.settledAttemptUsage(response.Usage, routeAttempt.Deployment.Pricing, index); settleErr == nil {
+					failedUsage = settled
+				}
+			}
 			outcome := "failed"
 			if normalized.HTTPStatus == 499 {
 				outcome = "cancelled"
@@ -548,7 +554,7 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 			attempts = append(attempts, contract.Attempt{
 				Number: attemptNumber, ProviderID: routeAttempt.Provider.ID, DeploymentID: routeAttempt.Deployment.ID,
 				StartedAt: started, EndedAt: ended, Outcome: outcome, ErrorCode: normalized.Code,
-				HTTPStatus: normalized.HTTPStatus, Retryable: normalized.Retryable, Usage: prepared.attemptExposure[index],
+				HTTPStatus: normalized.HTTPStatus, Retryable: normalized.Retryable, Usage: failedUsage,
 			})
 			if normalized.HTTPStatus == 499 {
 				if cancelErr := cancelAdmission(contract.Cancellation{Token: prepared.token, Reason: "request_cancelled", Usage: attemptTotal(), Attempts: attempts, EndedAt: ended}); cancelErr != nil {
@@ -570,7 +576,7 @@ func (e *Engine) Invoke(ctx context.Context, principal contract.Principal, reque
 			}
 			continue
 		}
-		usage, usageErr := prepared.settledUsage(response.Usage, routeAttempt.Deployment.Pricing)
+		usage, usageErr := prepared.settledAttemptUsage(response.Usage, routeAttempt.Deployment.Pricing, index)
 		if usageErr != nil || !usage.Valid() {
 			normalized := publicError(contract.ErrorProvider, "provider returned invalid usage", 502, false, usageErr)
 			attempts = append(attempts, contract.Attempt{Number: attemptNumber, ProviderID: routeAttempt.Provider.ID, DeploymentID: routeAttempt.Deployment.ID, StartedAt: started, EndedAt: ended, Outcome: "failed", ErrorCode: normalized.Code, HTTPStatus: normalized.HTTPStatus, Usage: prepared.attemptExposure[index]})
@@ -625,6 +631,7 @@ type preparedRequest struct {
 	attemptExposure []contract.Usage
 	pricesKnown     bool
 	boundedTokens   bool
+	exposureBounded bool
 	quotes          []contract.ExposureQuote
 	responseID      contract.ID
 }
@@ -700,13 +707,14 @@ func (e *Engine) admit(ctx context.Context, principal contract.Principal, prepar
 	if normalizeErr := normalizeTokenTotal(&attemptEstimate); normalizeErr != nil || !attemptEstimate.Valid() {
 		return preparedRequest{}, publicError(contract.ErrorInvalidRequest, "invalid usage estimate", 400, false, nil)
 	}
-	exposure, attemptExposure, exposureErr := reservationExposure(attemptEstimate, plan.Attempts)
+	exposure, attemptExposure, bounded, exposureErr := reservationExposure(prepared, plan.Attempts)
 	if exposureErr != nil {
 		return preparedRequest{}, publicError(contract.ErrorInvalidRequest, "usage estimate exceeds supported range", 400, false, exposureErr)
 	}
 	prepared.request.EstimatedUsage = attemptEstimate
 	prepared.plan = plan
 	prepared.attemptExposure = attemptExposure
+	prepared.exposureBounded = bounded
 	prepared.pricesKnown = true
 	for index, attempt := range plan.Attempts {
 		prepared.pricesKnown = prepared.pricesKnown && tokenPricesKnown(attempt.Deployment.Pricing)
@@ -728,6 +736,7 @@ func (e *Engine) admitCached(ctx context.Context, principal contract.Principal, 
 	}
 	usage.CostMicros = 0
 	prepared.pricesKnown = true
+	prepared.exposureBounded = textExposureBounded(prepared.request) || prepared.request.Operation == contract.OperationDecision
 	return e.reserve(ctx, principal, prepared, usage)
 }
 
@@ -735,7 +744,7 @@ func (e *Engine) reserve(ctx context.Context, principal contract.Principal, prep
 	token, err := e.metering.Admit(ctx, contract.Admission{
 		Request: prepared.request, RequestID: prepared.request.ID, Principal: principal, ModelID: prepared.model.ID, Operation: prepared.request.Operation,
 		StartedAt: prepared.request.StartedAt, EstimatedUsage: exposure,
-		TokensBounded: contract.BoundedTokenExposure(ctx) && textExposureBounded(prepared.request), PricesKnown: prepared.pricesKnown, PricingRevision: prepared.runtime.catalog.Revision(), Quotes: prepared.quotes,
+		TokensBounded: contract.BoundedTokenExposure(ctx) && prepared.exposureBounded, PricesKnown: prepared.pricesKnown, PricingRevision: prepared.runtime.catalog.Revision(), Quotes: prepared.quotes,
 	})
 	if err != nil {
 		if errors.Is(err, ErrAdmissionDenied) {

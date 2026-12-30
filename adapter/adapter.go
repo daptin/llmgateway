@@ -67,6 +67,14 @@ type DeploymentValidator interface {
 	ValidateDeployment(catalog.Deployment) error
 }
 
+// UsageQuoter optionally supplies a provider-contract upper bound for one
+// attempt. Quotes are local, use only trusted deployment configuration, and
+// must include every token category charged by the provider. False means the
+// operation has no established bound; a host requiring a hard budget must deny it.
+type UsageQuoter interface {
+	QuoteUsage(catalog.Deployment, contract.Request) (contract.Usage, bool, error)
+}
+
 type Factory interface {
 	Build(context.Context, catalog.Provider, Secret) (Adapter, error)
 }

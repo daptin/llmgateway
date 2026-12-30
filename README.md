@@ -46,6 +46,13 @@ that field with the message and replay it unchanged after a restart. It is not
 tool arguments, gateway configuration, or an authorization source. Existing
 request/response size bounds apply.
 
+## Decision inference
+
+[Jev-style decision models](docs/DECISIONS.md) use the canonical `decision`
+operation through `/v1/systemone`, with typed choice, score, and yes/no
+probabilities. Register the `typesafe` provider with the existing HTTP adapter;
+authorization, usage, routing, caching and guardrails remain in the engine.
+
 ## Model invocation policy and Boolean guardrails
 
 Models can supply scoped retry, deadline and cache settings; deployments supply

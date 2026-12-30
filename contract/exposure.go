@@ -4,8 +4,8 @@ import "context"
 
 type boundedExposureKey struct{}
 
-// WithBoundedTokenExposure requests conservative text reservations from a trusted
-// host budget. This is backend context, not a public inference parameter.
+// WithBoundedTokenExposure requests conservative token reservations from a trusted
+// host budget. Decision providers must supply explicit backend usage quotes. This is backend context, not a public inference parameter.
 func WithBoundedTokenExposure(ctx context.Context) context.Context {
 	return context.WithValue(ctx, boundedExposureKey{}, true)
 }

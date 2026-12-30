@@ -11,6 +11,11 @@
   },
   "endpoints": [
     {
+      "method": "POST", "path": "/v1/systemone",
+      "request_fields": {"model":"native","state":"native","questions":"native"},
+      "response_fields": {"model":"native","upstream_model":"translated","answers":"native","usage":"translated"}
+    },
+    {
       "method": "POST",
       "path": "/v1/chat/completions",
       "request_fields": {
@@ -310,7 +315,8 @@
     {"method":"POST","path":"/v1/vector_stores/{id}/search","reason":"requires a canonical vector-search contract and host-owned vector-store authorization"}
   ],
   "providers": [
-    {"name": "openai-compatible", "operations": {"chat": "translated", "text_completion": "translated", "responses": "translated", "response_compaction": "translated", "embeddings": "translated", "image_generation": "translated", "image_edit": "translated", "image_variation": "translated", "moderation": "translated", "rerank": "translated", "audio_speech": "translated", "audio_transcription": "translated", "audio_translation": "translated", "search": "translated", "ocr": "translated"}}
+    {"name": "openai-compatible", "operations": {"chat": "translated", "text_completion": "translated", "responses": "translated", "response_compaction": "translated", "embeddings": "translated", "image_generation": "translated", "image_edit": "translated", "image_variation": "translated", "moderation": "translated", "rerank": "translated", "audio_speech": "translated", "audio_transcription": "translated", "audio_translation": "translated", "search": "translated", "ocr": "translated", "decision": "translated"}},
+    {"name": "typesafe", "operations": {"decision": "translated"}}
   ],
   "error_codes": [
     "invalid_request",

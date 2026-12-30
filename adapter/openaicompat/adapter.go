@@ -26,6 +26,7 @@ const (
 )
 
 var providerBaseURLs = map[string]string{
+	"typesafe":   "https://api.typesafe.ai/v1",
 	"openai":     "https://api.openai.com/v1",
 	"openrouter": "https://openrouter.ai/api/v1",
 	"google":     "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -47,6 +48,7 @@ type providerParameters struct {
 
 type Adapter struct {
 	baseURL          *url.URL
+	decisionOnly     bool
 	apiKey           []byte
 	parameters       providerParameters
 	transport        http.RoundTripper
@@ -109,21 +111,25 @@ func (f Factory) Build(_ context.Context, provider catalog.Provider, secret adap
 		return nil, errors.New("custom OpenAI-compatible transport requires explicit private-network opt-in")
 	}
 	return &Adapter{
-		baseURL: parsed, apiKey: key, parameters: parameters, transport: transport,
+		baseURL: parsed, decisionOnly: provider.Type == "typesafe", apiKey: key, parameters: parameters, transport: transport,
 		maxResponseBytes: maximum, maxEventBytes: frameMaximum, now: f.Now, allowPrivate: provider.AllowPrivateNetwork,
 		clients: make(map[time.Duration]*http.Client),
 	}, nil
 }
 
 func (a *Adapter) Capabilities() adapter.Capabilities {
+	if a.decisionOnly {
+		return adapter.Capabilities{Operations: map[contract.Operation]bool{contract.OperationDecision: true}}
+	}
 	return adapter.Capabilities{Operations: map[contract.Operation]bool{
 		contract.OperationChat: true, contract.OperationTextCompletion: true, contract.OperationResponses: true, contract.OperationResponseCompact: true,
 		contract.OperationEmbeddings: true, contract.OperationImageGeneration: true,
 		contract.OperationImageEdit: true, contract.OperationImageVariation: true,
 		contract.OperationModeration: true, contract.OperationRerank: true,
 		contract.OperationAudioSpeech: true, contract.OperationTranscription: true, contract.OperationTranslation: true,
-		contract.OperationSearch: true,
-		contract.OperationOCR:    true,
+		contract.OperationSearch:   true,
+		contract.OperationOCR:      true,
+		contract.OperationDecision: true,
 	}, Features: map[string]bool{
 		"audio": true, "dimensions": true, "files": true, "json_schema": true, "logprobs": true,
 		"parallel_tools": true, "penalties": true, "reasoning": true, "streaming": true,
@@ -148,6 +154,14 @@ func (a *Adapter) ValidateDeployment(deployment catalog.Deployment) error {
 }
 
 func (a *Adapter) Invoke(ctx context.Context, deployment catalog.Deployment, request contract.Request) (contract.Response, error) {
+	if request.Operation == contract.OperationDecision {
+		if err := request.Validate(); err != nil {
+			return contract.Response{}, invalidRequest("invalid decision request", err)
+		}
+	}
+	if !a.Capabilities().Supports(request.Operation) {
+		return contract.Response{}, adapter.ErrUnsupportedOperation
+	}
 	if request.Stream {
 		return contract.Response{}, invalidRequest("streaming requests must use Stream", nil)
 	}
@@ -166,6 +180,20 @@ func (a *Adapter) Invoke(ctx context.Context, deployment catalog.Deployment, req
 	payload, err := readBounded(response.Body, a.maxResponseBytes)
 	if err != nil {
 		return contract.Response{}, providerFailure("upstream response exceeded the configured bound", err)
+	}
+	if request.Operation == contract.OperationDecision {
+		result, err := decodeDecisionResponse(request, payload)
+		quote, bounded, quoteErr := a.QuoteUsage(deployment, request)
+		if quoteErr != nil {
+			return contract.Response{}, invalidRequest("invalid decision token limits", quoteErr)
+		}
+		if bounded && (result.Usage.InputTokens > quote.InputTokens || result.Usage.OutputTokens > quote.OutputTokens || result.Usage.TotalTokens > quote.TotalTokens) {
+			result.Decision = nil
+			failure := providerFailure("provider exceeded configured decision token limits", nil)
+			failure.Retryable = false
+			return result, failure
+		}
+		return result, err
 	}
 	var decoded contract.Response
 	if request.Operation == contract.OperationAudioSpeech || request.Operation == contract.OperationTranscription || request.Operation == contract.OperationTranslation {
@@ -231,6 +259,9 @@ func (a *Adapter) Invoke(ctx context.Context, deployment catalog.Deployment, req
 }
 
 func (a *Adapter) Stream(ctx context.Context, deployment catalog.Deployment, request contract.Request) (adapter.Stream, error) {
+	if a.decisionOnly {
+		return nil, adapter.ErrUnsupportedOperation
+	}
 	if !request.Stream || (request.Operation != contract.OperationChat && request.Operation != contract.OperationTextCompletion && request.Operation != contract.OperationResponses) {
 		return nil, invalidRequest("operation does not support streaming", nil)
 	}
